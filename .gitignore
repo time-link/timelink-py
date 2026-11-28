@@ -132,3 +132,7 @@ BRANCH_ANALYSIS.md
 .nicegui/
 WORKTREE_GUIDE.md
 tests/timelink-home/database/sqlite/test.sqlite-journal
+
+# ZCode client local files (machine-specific MCP registration, generated ignore sync)
+.zcode/
+.zcodeignore
