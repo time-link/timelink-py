@@ -2,6 +2,45 @@
 History
 =======
 
+1.3.0 (2026-11-29)
+-------------------
+
+**New features:**
+
+* Web interface overhaul: Solr-backed free-form search and indexing,
+  overview / people / explore / sources / tables pages, project
+  switching and management, per-user identification browser with
+  unlink (linking page), real-entity pages, activity log and admin
+  interface.
+* Project scaffolding: ``create_project()`` and ``timelink create
+  local`` for new projects; ``upgrade_project()`` and ``timelink
+  create upgrade`` for existing ones.
+* ``timelink.pandas.attribute_types`` and the ``attribute_types`` MCP
+  tool (19 tools now): the attribute types present in a database with
+  entity counts, distinct value counts and date ranges — the missing
+  first step of the attribute-values-before-search pattern.
+
+**Bug fixes:**
+
+* Empty query results in ``attribute_values``,
+  ``entities_with_attribute`` and ``group_attributes`` no longer
+  produce a phantom all-NaN row (or raise ``TypeError``): empty is a
+  truly empty DataFrame.
+
+**Security:**
+
+* Upgraded nicegui 2.24.2 → 3.18.0, clearing all open Dependabot
+  security alerts.
+* Web app secrets are configurable (no hardcoded credentials), raw SQL
+  console is gated to admin users, argon2 password hashing.
+
+**Improvements:**
+
+* starlette-admin migrated to the 1.x API (pinned 1.0.3), optional on
+  Python 3.10 (required >= 3.11).
+* CI installs the web stack, selenium and pytest-asyncio in the test
+  job; flaky Kleio-server import tests hardened with retries.
+
 1.2.0 (2026-10-04)
 -------------------
 
