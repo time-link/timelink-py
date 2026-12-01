@@ -246,11 +246,16 @@ class DatabaseManager:
         known = known_projects(root)
         by_project: dict[Path, list[dict]] = {}
         orphans = 0
-        registry_paths: dict[Path, dict] = {}
+        # every registered project is listed, with or without databases —
+        # database-less projects are a headline of list_projects
+        registry_paths = {
+            Path(entry["path"]): entry
+            for entry in registered_projects(self._settings.resolved_registry())
+            if Path(entry["path"]).is_dir()
+        }
         for path, info in sorted(self._sqlite_index(root).items()):
             if info["source"] == "registry":
                 owner = Path(info["project_dir"])
-                registry_paths.setdefault(owner, dict(self._registry_entry(owner) or {}))
             else:
                 owner = nearest_project(path.parent, root, known)
                 if owner is None:
