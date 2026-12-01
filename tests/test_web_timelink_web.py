@@ -26,7 +26,7 @@ async def test_initial_setup(monkeypatch):
     page_modules = {
         "login.Login": MagicMock(),
         "homepage.HomePage": MagicMock(),
-        "register_page.RegisterPage": MagicMock()
+        "admin_users.AdminUsersPage": MagicMock()
     }
 
     for path, mock_cls in page_modules.items():

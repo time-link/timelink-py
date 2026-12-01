@@ -120,11 +120,15 @@ Verified 2026-10-27: `REntity.user`, `Link.user/rule/status` and the
 linking UI port must preserve and display link provenance (who/what
 made each link).
 
-## Open questions
+## D6 details — decided 2026-10-27 (owner)
 
-* D6: rate-limiting parameters (per-IP/per-user limits, throttle
-  response) — pick sane defaults at implementation time.
-* D6: is Google OAuth in scope now, or GitHub-only first?
-* D6: how do researchers without any external account get in —
-  admin-created local users? (This also decides the fate of the
-  existing `register_page.py` self-registration page.)
+* **D6.1 rate limiting**: per-IP token bucket with the proposed
+  defaults (~60 requests/min for anonymous visitors, HTTP 429 with
+  `Retry-After` on throttle; authenticated users exempt, admins
+  exempt); fine-tuned later from real deployment logs.
+* **D6.2 OAuth providers**: GitHub-only first. Google/other providers
+  can be added later without schema changes (the `github:id` binding
+  property generalizes to `<provider>:id`).
+* **D6.3 local accounts**: admin-created only. The self-registration
+  page (`register_page.py`) is removed; administrators create accounts
+  and hand out one-time passwords. No captcha, no approval workflow.

@@ -159,4 +159,5 @@ class Login:
                             'https://cdn.iconscout.com/icon/free/png-256/free-google-icon-svg-download-png-189813.png'
                         ).classes('w-12 rounded-full')
 
-            ui.link("New account? Sign up here!", "/register")
+            ui.label("Accounts are created by the project administrator.").classes(
+                'text-xs italic text-gray-500')

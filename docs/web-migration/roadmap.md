@@ -80,13 +80,14 @@ column as work proceeds; keep commits on `timelink-web-dev`.
 
 ## Phase 1c — Public access without registration (D6)
 
-* [ ] `public_read` flag on `Project` + resource-level auth gating to
-      replace the global `AuthMiddleware` anonymous-rejection.
-* [ ] Rate limiting / bot protection (parameters = open question,
-      see [decisions.md](decisions.md)).
-* [ ] Decide fate of `register_page.py` (open question in
-      [decisions.md](decisions.md)); admin-created local users if
-      self-registration is removed.
+* [ ] `public_read` flag on `Project` + auth gating: anonymous access
+      limited to read-only routes and only while some project is
+      public (write/`/api`/admin stay authenticated).
+* [ ] Rate limiting (D6.1 defaults: per-IP ~60 req/min anonymous,
+      429 + Retry-After; authenticated users exempt).
+* [ ] D6.2/D6.3: GitHub-only OAuth for now; remove
+      `register_page.py` — accounts created by admins only (admin
+      user-creation page handing out one-time passwords).
 
 ## Phase 2 — Web interface workstream (owner decision 2026-10-16: web
 interface first, then record linking, then GEDCOM)

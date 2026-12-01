@@ -135,6 +135,8 @@ class UserDatabase:
         self.current_session = None
         self.metadata = UserBase.metadata
         UserBase.metadata.create_all(self.engine)
+        self._ensure_column("projects", "public_read",
+                            "BOOLEAN NOT NULL DEFAULT 0")
         if initial_users is not None:
             with self.session() as session:
                 for user in initial_users:
@@ -142,6 +144,17 @@ class UserDatabase:
                     if user_exists is None:
                         self.add_user(user, session=session)
                 session.commit()
+
+    def _ensure_column(self, table: str, column: str, ddl: str):
+        """Add a column to an existing table created by an older version
+        (create_all does not alter existing tables)."""
+        with self.engine.connect() as conn:
+            columns = {
+                row[1] for row in conn.exec_driver_sql(f"PRAGMA table_info({table})")
+            }
+            if column not in columns:
+                conn.exec_driver_sql(
+                    f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
 
     def __enter__(self):
         self.current_session = self.session()

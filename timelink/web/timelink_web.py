@@ -3,14 +3,17 @@ from timelink.web import timelink_web_utils
 import os
 import secrets
 import sys
+import threading
+import time
 from pathlib import Path
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 
 # --- Pages ---
-from timelink.web.pages import login, homepage, register_page, github_login
+from timelink.web.pages import login, homepage, github_login
+from timelink.web.pages import admin_users_page as admin_users
 
 port = 8000
 kserver = None
@@ -20,25 +23,110 @@ database_type = "sqlite"
 job_scheduler = AsyncIOScheduler()
 
 
+# --- Decision D6: public databases, no registration, bot protection ---
+
+# read-only routes an anonymous visitor may open while some project is
+# public_read (writes, /api and admin always require authentication)
+PUBLIC_READ_ROUTES = (
+    "/id/", "/tables/", "/all_tables/", "/search", "/search_tables",
+    "/search_names", "/search_tables_sql", "/freeform_search",
+    "/explore", "/people", "/families", "/calendar", "/sources",
+)
+
+RATE_LIMIT_PER_MINUTE = int(os.environ.get("TIMELINK_RATE_LIMIT_PER_MINUTE", "60"))
+RATE_LIMIT_EXEMPT_PREFIXES = ("/_nicegui",)
+
+
+class RateLimiter:
+    """Per-IP token bucket (D6.1). Single-process, in-memory."""
+
+    def __init__(self, per_minute: int = RATE_LIMIT_PER_MINUTE):
+        self.per_minute = per_minute
+        self.capacity = max(per_minute, 1)  # burst = one minute's worth
+        self._buckets = {}
+        self._lock = threading.Lock()
+
+    def allow(self, client_ip: str) -> bool:
+        now = time.monotonic()
+        with self._lock:
+            tokens, last = self._buckets.get(client_ip, (self.capacity, now))
+            tokens = min(self.capacity, tokens + (now - last) * self.per_minute / 60.0)
+            if tokens < 1:
+                self._buckets[client_ip] = (tokens, now)
+                return False
+            self._buckets[client_ip] = (tokens - 1, now)
+            return True
+
+    def retry_after(self, client_ip: str) -> int:
+        """Seconds until a token is available again."""
+        tokens, last = self._buckets.get(client_ip, (self.capacity, time.monotonic()))
+        deficit = 1 - tokens
+        return max(1, int(deficit * 60.0 / self.per_minute)) if deficit > 0 else 1
+
+
+rate_limiter = RateLimiter()
+
+
+def _public_project_exists() -> bool:
+    """True while at least one project is marked public_read (cached 30s)."""
+    from timelink.web.models.project import Project
+
+    now = time.monotonic()
+    cache = getattr(_public_project_exists, "_cache", None)
+    if cache and now - cache[0] < 30:
+        return cache[1]
+    result = False
+    try:
+        db = app.state.webapp.users_db
+        with db.session() as session:
+            result = session.query(Project).filter(Project.public_read.is_(True)).count() > 0
+    except Exception as e:
+        # users database not ready yet: fail closed, no public access
+        print(f"public project check failed: {e}")
+        result = False
+    _public_project_exists._cache = (now, result)
+    return result
+
+
 class AuthMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
-        if not app.storage.user.get('authenticated', False):
-            if request.url.path in {'/admin/'}:
-                if not app.storage.user.get("is_admin", False):
-                    return RedirectResponse("/")
-            if request.url.path.startswith('/api'):
-                # API callers get a 401, not a login-page redirect
-                return JSONResponse({'detail': 'Not authenticated'}, status_code=401)
-            if (
-                request.url.path not in {'/login', '/register', '/github/login', '/github/callback'} and not
-                request.url.path.startswith('/_nicegui')
-            ):
-                return RedirectResponse(f'/login?redirect_to={request.url.path}')
-        else:
-            if request.url.path.startswith('/admin'):
-                if not app.storage.user.get("is_admin", False):
-                    return RedirectResponse("/")
-        return await call_next(request)
+        path = request.url.path
+        authenticated = app.storage.user.get('authenticated', False)
+
+        # rate limiting (D6.1): anonymous visitors only; assets exempt
+        if not authenticated and not path.startswith(RATE_LIMIT_EXEMPT_PREFIXES):
+            client_ip = request.client.host if request.client else "unknown"
+            if not rate_limiter.allow(client_ip):
+                headers = {"Retry-After": str(rate_limiter.retry_after(client_ip))}
+                if path.startswith("/api"):
+                    return JSONResponse(
+                        {"detail": "Rate limit exceeded"}, status_code=429,
+                        headers=headers)
+                return HTMLResponse(
+                    "<h1>429 Too Many Requests</h1>"
+                    "<p>Too many requests from your address. Try again shortly.</p>",
+                    status_code=429, headers=headers)
+
+        if authenticated:
+            if path.startswith("/admin") and not app.storage.user.get("is_admin", False):
+                return RedirectResponse("/")
+            return await call_next(request)
+
+        # anonymous requests
+        if path in {'/login', '/github/login', '/github/callback'}:
+            return await call_next(request)
+        if path.startswith('/api'):
+            # API callers get a 401, not a login-page redirect
+            return JSONResponse({'detail': 'Not authenticated'}, status_code=401)
+        if path.startswith('/admin'):
+            return RedirectResponse("/")
+        if (
+            path.startswith(PUBLIC_READ_ROUTES)
+            and request.method in ("GET", "HEAD")
+            and _public_project_exists()
+        ):
+            return await call_next(request)
+        return RedirectResponse(f'/login?redirect_to={path}')
 
 
 async def initial_setup():
@@ -55,9 +143,9 @@ async def initial_setup():
     app.include_router(api_router, prefix="/api")
 
     login.Login(timelink_app=timelink_app_settings)
+    admin_users.AdminUsersPage(timelink_app=timelink_app_settings)
     github_login.GithubLoginPage(timelink_app=timelink_app_settings)
     homepage.HomePage(timelink_app=timelink_app_settings)
-    register_page.RegisterPage(timelink_app=timelink_app_settings)
     timelink_app_settings.job_scheduler.start()
 
 

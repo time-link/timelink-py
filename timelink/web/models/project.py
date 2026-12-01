@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import List, Optional
 import enum
-from sqlalchemy import String
+from sqlalchemy import Boolean, String
 from timelink.web.models.user import UserBase, User
 
 from sqlalchemy.orm import Mapped
@@ -22,6 +22,9 @@ class Project(UserBase):
     databaseURL: Mapped[Optional[str]] = mapped_column(String(256))
     kleioServerURL: Mapped[Optional[str]] = mapped_column(String(256))
     solr_core_name: Mapped[Optional[str]] = mapped_column(String(128))
+    # decision D6: public databases with no registration for data
+    # dissemination; anonymous visitors get read-only access
+    public_read: Mapped[bool] = mapped_column(Boolean, default=False)
     created: Mapped[datetime] = mapped_column(DateTime, default=func.now())
     updated: Mapped[datetime] = mapped_column(DateTime, default=func.now(), onupdate=func.now())
 
