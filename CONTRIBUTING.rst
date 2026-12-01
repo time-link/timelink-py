@@ -205,7 +205,9 @@ Before you submit a pull request, check that it meets these guidelines:
    feature to the list in README.rst.
 3. The pull request should work for Python 3.10, 3.11, 3.12 and 3.13.
    Check https://github.com/time-link/timelink-py/actions
-   and make sure that the tests pass for all supported Python versions.
+   and make sure that the tests pass for all supported Python versions —
+   or run the CI jobs locally with ``act`` beforehand (see
+   `Running the CI tests locally with act`_).
 
 **********
 Deploying
@@ -232,55 +234,43 @@ Install development requirements with
 
    pip install -r requirements_dev.txt
 
-Tox and multiple version of Python
-==================================
+Running the CI tests locally with act
+=====================================
 
-If using `tox` to test with different versions of Python then
-you need to have the various Python interpreters installed.
-
-The `tox.ini` file specifies which version of Python will be used for
-tests. `pyenv` is used to install the different versions.
-
-   pyenv install 3.10  # for each version
-
-On MacOS you may get a zlib related error while installing Python versions with pyenv.
-Check  https://stackoverflow.com/questions/50036091/pyenv-zlib-error-on-macos
-
-The solution for us was:
+The GitHub Actions workflow (``.github/workflows/ci.yml``) does not use
+tox: it installs the package with pip on a matrix of Python versions
+and runs ``pytest --rootdir=tests`` with Docker-provided PostgreSQL and
+Kleio servers. To reproduce that process exactly on your machine, use
+`act <https://github.com/nektos/act>`_ (``brew install act``), which
+runs the same workflow in a container:
 
 .. code-block:: bash
 
-   brew install zlib
-   export LDFLAGS="-L/usr/local/opt/zlib/lib"
-   export CPPFLAGS="-I/usr/local/opt/zlib/include"
-   pyenv install 3.7.2
+   # one matrix version at a time (3.10–3.13, as in CI)
+   act pull_request -W .github/workflows/ci.yml -j test --matrix python-version:3.10
 
-If `tox` complains of not finding the different Python version
-you need to reinstall tox after installing locally the various versions.
-See  https://brandonrozek.com/blog/pyenvtox/
+   # the lint job
+   act pull_request -W .github/workflows/ci.yml -j lint
 
-Example:
+Requirements and quirks:
 
-.. code-block:: bash
+* Docker must be running (the job itself starts PostgreSQL and Kleio
+  containers on your Docker daemon).
+* **Port 5432 must be free**: GitHub's runners stop the system
+  PostgreSQL before testing; under act that step is skipped, so a
+  local PostgreSQL container holding 5432 makes every postgres-backed
+  test error out with "port is already allocated". Stop it first
+  (``docker stop <your-postgres>``) — timelink recreates its own on
+  demand.
+* The first run pulls the job image plus ``postgres`` and the pinned
+  Kleio server image (a few minutes and a few GB).
+* On Apple Silicon act warns about container architecture; the run
+  works without flags. Add ``--container-architecture linux/amd64``
+  only if you hit architecture-specific failures.
 
-   pip install tox
-
-Also, if tox complains of not finding the various Python versions then
-try:
-* check that the versions are installed with `pyenv versions`pyenv ins
-* if not install with pyenv e.g. `pyenv install 3.11`
-* check that the version are available locally with `pyenv local 3.10 3.11 [...]`
-*  run `tox` with the `-e` option to specify the environment.
-
-Alternatively try to run tox --recreate to recreate the virtual environments.
-
-.. code-block:: bash
-
-   tox -e py311 # run tests with Python 3.11
-
-
-The target
-*test-all* triggers the test in the various versions.
+The legacy ``tox.ini`` (``py310``–``py312`` via pyenv) is kept for
+whoever has those interpreters configured, but it is not what CI runs;
+``act`` is the faithful local equivalent.
 
 Release process
 ===============

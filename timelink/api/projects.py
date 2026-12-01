@@ -331,7 +331,10 @@ def maybe_register_project(path: str | Path, registry_path: str | Path | None = 
         return None
     directory = Path(path).expanduser()
     try:
-        if directory.resolve().is_relative_to(Path(tempfile.gettempdir())):
+        # resolve both sides: on macOS gettempdir() is /var/folders/...
+        # while resolved paths become /private/var/folders/... — the
+        # unresolved comparison never matched, disabling this guard there
+        if directory.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()):
             return None
     except OSError:  # pragma: no cover - resolve on odd paths
         return None

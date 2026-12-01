@@ -681,8 +681,19 @@ def test_registry_validation_and_guards(tmp_path, monkeypatch):
     entry = register_project(first, name="renamed", registry_path=registry)
     assert entry["name"] == "renamed"
 
-    # auto-registration guards: temp dirs and fixture homes are skipped
-    assert maybe_register_project(first.parent, registry_path=registry) is None
+    # auto-registration guards: temp dirs and fixture homes are skipped.
+    # tempfile.gettempdir() is pinned to a directory we control so the
+    # test is hermetic: on CI the pytest tmp_path itself lives under the
+    # system temp dir, which would trigger the guard for every fixture.
+    import tempfile
+
+    system_tmp = tmp_path / "system-tmp"
+    system_tmp.mkdir()
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(system_tmp))
+    throwaway = system_tmp / "thrown-away"
+    (throwaway / "sources").mkdir(parents=True)
+    assert maybe_register_project(throwaway, registry_path=registry) is None
+
     fixture_home = tmp_path / "somewhere" / "timelink-home" / "proj"
     (fixture_home / "sources").mkdir(parents=True)
     assert maybe_register_project(fixture_home, registry_path=registry) is None
