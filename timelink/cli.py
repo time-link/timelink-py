@@ -55,6 +55,53 @@ def cli_header():
 
 
 # ================================================
+# Project registry commands
+# ================================================
+
+project_app = typer.Typer()
+app.add_typer(project_app, name="project", help="Project registry manager")
+
+
+@project_app.command("add")
+def project_add_cmd(
+    path: str = typer.Argument(..., help="Path of the project directory"),  # noqa: B008
+    name: str = typer.Option(None, help="Registry name (default: directory name)"),  # noqa: B008
+):
+    """Register a project in the machine registry (~/.timelink/projects.json)"""
+    from timelink.api.projects import register_project
+
+    entry = register_project(path, name=name)
+    typer.echo(f"Registered {entry['name']} -> {entry['path']}")
+
+
+@project_app.command("remove")
+def project_remove_cmd(
+    name_or_path: str = typer.Argument(..., help="Registry name or project path"),  # noqa: B008
+):
+    """Remove a project from the registry (the directory is untouched)"""
+    from timelink.api.projects import unregister_project
+
+    removed = unregister_project(name_or_path)
+    if removed is None:
+        typer.echo(f"No registered project matches '{name_or_path}'")
+    else:
+        typer.echo(f"Unregistered {removed['name']} ({removed['path']})")
+
+
+@project_app.command("list")
+def project_list_cmd():
+    """List registered projects"""
+    from timelink.api.projects import registered_projects
+
+    projects = registered_projects()
+    if not projects:
+        typer.echo("No projects registered in ~/.timelink/projects.json")
+        return
+    for entry in projects:
+        typer.echo(f" {entry['name']:<32} {entry['path']}")
+
+
+# ================================================
 # Project setup related commands
 # These are used to create and setup the environment for a timelinkk project.
 # ================================================
@@ -88,6 +135,7 @@ def run_kserver_setup(timelink_path: str, timelink_port: int, database: str):
         f.write(f'TIMELINK_SERVER_URL="{kserver.get_url()}"\n')
         f.write(f'TIMELINK_SERVER_TOKEN="{kserver.get_token()}"\n')
         f.write(f"TIMELINK_DB_TYPE={database}\n")
+
 
 # ----------------- TIMELINK MULTI PROJECT SETUP (STUB) ------------------------- #
 
@@ -130,11 +178,18 @@ def create_project(path: Path = Path("timelink-project")):
 
 
 @start_app.command("project")
-def start_project(path: Path = Path("."),
-                  port: Optional[int] = typer.Option(None, "-p", "--port"),
-                  database: Optional[str] = typer.Option("sqlite", "--database", "-d", help="Which database type to expect when launching the Web App. (Accepts sqlite, postgres)")):
+def start_project(
+    path: Path = Path("."),
+    port: Optional[int] = typer.Option(None, "-p", "--port"),
+    database: Optional[str] = typer.Option(
+        "sqlite",
+        "--database",
+        "-d",
+        help="Which database type to expect when launching the Web App. (Accepts sqlite, postgres)",
+    ),
+):
     """Start a timelink docker server on defined path and port.
-        If none are given, the path defaults to current directory, and the port to the first available port after 8088
+    If none are given, the path defaults to current directory, and the port to the first available port after 8088
     """
 
     port = find_free_port(from_port=port or 8088, to_port=8099)
@@ -162,9 +217,18 @@ def find_website_port(from_port: int = 8088, to_port: int = 8099):
 
 @start_app.command("web")
 def start_webproject(
-    port: Optional[int] = typer.Option(None, "-p", "--port", help="Port from which to launch the Web Application. Defaults to 8000"),
-    path: Optional[Path] = typer.Option(None, "-d", "--directory", help="Timelink project directory. Defaults to the current one."),
-    database: Optional[str] = typer.Option("sqlite", "--database", "-db", help="Which database type to expect when launching the Web App. (Accepts sqlite, postgres)"),
+    port: Optional[int] = typer.Option(
+        None, "-p", "--port", help="Port from which to launch the Web Application. Defaults to 8000"
+    ),
+    path: Optional[Path] = typer.Option(
+        None, "-d", "--directory", help="Timelink project directory. Defaults to the current one."
+    ),
+    database: Optional[str] = typer.Option(
+        "sqlite",
+        "--database",
+        "-db",
+        help="Which database type to expect when launching the Web App. (Accepts sqlite, postgres)",
+    ),
 ):
     """Start the webapp on the chosen port if set. If not, default to 8000."""
 
@@ -182,7 +246,18 @@ def start_webproject(
 
     typer.echo(f"Starting Timelink Web Interface at port {port} on {path_to_use}.")
 
-    subprocess.run([sys.executable, str(web_app_path), "--port", str(port), "--directory", str(path_to_use), "--database", database])
+    subprocess.run(
+        [
+            sys.executable,
+            str(web_app_path),
+            "--port",
+            str(port),
+            "--directory",
+            str(path_to_use),
+            "--database",
+            database,
+        ]
+    )
 
 
 # ================================================
@@ -212,17 +287,11 @@ def create_db_index(avoid_patterns=None):
     postgres_list = [("postgres", db, get_postgres_url(db)) for db in sorted(pgsql_dbs)]
     sqlite_list = [
         ("sqlite", os.path.basename(db), get_sqlite_url(db))
-        for db in sorted(
-            get_sqlite_databases(current_working_directory, relative_path=False)
-        )
+        for db in sorted(get_sqlite_databases(current_working_directory, relative_path=False))
     ]
     all_dbs = postgres_list + sqlite_list
     if avoid_patterns:
-        all_dbs = [
-            db
-            for db in all_dbs
-            if all([pattern not in db[1] for pattern in avoid_patterns])
-        ]
+        all_dbs = [db for db in all_dbs if all([pattern not in db[1] for pattern in avoid_patterns])]
 
     # make tuples of the form (int, db info) from postgres_list + sqlite_list
     enumeration = enumerate(sorted(all_dbs, key=lambda x: x[1]), 1)
@@ -234,9 +303,7 @@ def parse_db_url(db_url):
     # check if db_url is an integer
     if type(db_url) is int or db_url.isdigit():
         # TODO: in the future user databases may need migration too, need to refactor
-        db_index = create_db_index(
-            avoid_patterns=avoid_db_patterns
-        )  # this is to avoid users databases
+        db_index = create_db_index(avoid_patterns=avoid_db_patterns)  # this is to avoid users databases
         key = int(db_url)
         db_url = (db_index[key])[2]
     return db_url
@@ -382,14 +449,12 @@ def mhk_status():
     """shows docker status information"""
     client = docker.from_env()
     dinfo = client.info()
-    typer.echo(
-        f"""
+    typer.echo(f"""
     Containers  :{dinfo['Containers']}
        Running  :{dinfo['ContainersRunning']}
        Paused   :{dinfo['ContainersPaused']}
        Stopped  :{dinfo['ContainersStopped']}
-    """
-    )
+    """)
     return 0
 
 

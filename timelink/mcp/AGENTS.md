@@ -32,6 +32,14 @@ another). Call `attribute_types` to see which types exist, then
 `attribute_values(the_type=...)` for the vocabulary, then filter —
 wrong-value searches silently return nothing, they don't error.
 
+**Registered projects anywhere on the machine.** Besides the
+configured home, the server unions the machine registry
+(`~/.timelink/projects.json`, managed with `timelink project add`) —
+projects scattered anywhere on the disk appear in `list_projects` with
+`source: registry` and their databases are reachable by their
+registered `project/name`. The update pipeline only serves projects
+under the configured home's Kleio server.
+
 **Database names in multi-project homes.** `list_databases` searches the
 whole timelink home recursively, so the same database name can exist in
 several projects (each listing entry carries its `project` and `path`).
