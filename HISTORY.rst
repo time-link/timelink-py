@@ -2,6 +2,32 @@
 History
 =======
 
+1.4.0 (2026-12-01)
+-------------------
+
+**New features:**
+
+* Machine project registry: research projects scattered anywhere on the
+  disk are registered once in ``~/.timelink/projects.json`` and become
+  visible to every timelink consumer. Managed with ``timelink project
+  add | remove | list`` or ``register_project`` /
+  ``unregister_project`` in ``timelink.api.projects``;
+  ``TimelinkNotebook`` auto-registers the project it opens (temp and
+  test-fixture paths are skipped; ``TIMELINK_AUTO_REGISTER=0``
+  disables it).
+* MCP server: the database index unions the registry
+  (``TIMELINK_MCP_REGISTRY``), so registered projects are reachable by
+  their registered ``project/name`` from any configured home — no
+  per-tool parameter. ``list_projects`` entries carry ``source:
+  home|registry``; the update pipeline stays scoped to the configured
+  home's Kleio server and raises with guidance for projects outside it.
+
+**Other changes:**
+
+* Contributing: local CI runs via ``act`` (the GitHub workflow uses
+  pip + pytest, not tox); documents the port-5432 prerequisite. The
+  Kleio test fixture picks a free port instead of a fixed one.
+
 1.3.0 (2026-11-29)
 -------------------
 
