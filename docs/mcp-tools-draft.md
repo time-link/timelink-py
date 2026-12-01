@@ -37,6 +37,7 @@ Five variables; `TIMELINK_MCP_HOME` alone covers a standard deployment.
 |---|---|---|
 | `TIMELINK_MCP_HOME` | the timelink/kleio home: root searched recursively for `*.sqlite` databases **and** home of a locally started Kleio server | `~/.timelink` |
 | `TIMELINK_MCP_SQLITE_ROOT` | override the database search root — only when databases live outside the home, or to narrow scope to one directory | `TIMELINK_MCP_HOME` |
+| `TIMELINK_MCP_REGISTRY` | the machine project registry (§6.8) | `~/.timelink/projects.json` |
 | `TIMELINK_MCP_DB_TYPE` | `sqlite` or `postgres` | `sqlite` |
 | `TIMELINK_MCP_KLEIO_URL` + `TIMELINK_MCP_KLEIO_TOKEN` | attach to a running Kleio server instead of starting one | none |
 | `TIMELINK_MCP_MAX_ROWS` | hard cap on rows returned per page by any tool | `500` |
@@ -85,12 +86,17 @@ them in clients). 19 tools in four groups.
 
 #### 3.1 `list_projects`
 
-List the Timelink projects under the configured home. Projects are
-detected structurally — a directory with a `.timelink-project` marker,
-or a `database/`, `structures/` or `sources/` child — not from
-database files, so projects whose sources were never imported are
-listed too (`has_database` and `databases` show the gap). Orientation
-entry point: this first, then `list_databases` for the databases.
+List the Timelink projects under the configured home **plus every
+project registered on the machine** (§6.8). Projects are detected
+structurally — a directory with a `.timelink-project` marker, or a
+`database/`, `structures/` or `sources/` child — not from database
+files, so projects whose sources were never imported are listed too
+(`has_database` and `databases` show the gap). Each entry carries a
+`source` field: `home` (discovery under the root) or `registry`
+(registered anywhere on the machine via `timelink project add`); a
+project both discovered and registered appears once, as `registry`.
+Orientation entry point: this first, then `list_databases` for the
+databases.
 
 | Param | Type | Default | Notes |
 |---|---|---|---|
@@ -519,6 +525,23 @@ decisions.
 6. **Naming: no preference expressed.** Keep the draft's unprefixed names;
    revisit only if a client shows tools without the server namespace and
    collisions appear.
+7. **Machine project registry (2026-12-01).** One home per server does
+   not cover research projects scattered across the disk (a Kleio home,
+   git checkouts, external volumes). The registry —
+   `~/.timelink/projects.json`, managed with `timelink project
+   add|remove|list` and `register_project()`/`unregister_project()` in
+   `timelink/api/projects.py` — lists known projects anywhere on the
+   machine. `TimelinkNotebook` auto-registers the project it opens
+   (guarded: temp/test paths skipped, `TIMELINK_AUTO_REGISTER=0`
+   disables it; never raises). The MCP server unions the registry with
+   home discovery: registered projects appear in `list_projects` with
+   `source: registry`, their databases join the index under their
+   registered name, and the existing `project/name` resolution reaches
+   them — no new per-tool parameter. Query tools work for registered
+   projects anywhere; the update pipeline stays scoped to the
+   configured home's Kleio server and raises with guidance for projects
+   outside it (a per-project `kleio_home` registry field is the
+   documented next step).
 7. **Multi-project homes (revised 2026-10-03, after initial
    implementation).** The original `TIMELINK_MCP_SQLITE_DIR` assumed one
    flat sqlite directory — true only of the single-project layout.

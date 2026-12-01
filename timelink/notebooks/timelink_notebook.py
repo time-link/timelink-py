@@ -138,6 +138,12 @@ class TimelinkNotebook:
             **extra_args,
         )
         self.kleio_server = self.db.get_kleio_server()
+        # Opening a project interactively is the meaningful "I am using
+        # this project" event — feed the machine registry (guarded inside:
+        # temp/test paths and TIMELINK_AUTO_REGISTER=0 skip it; never raises)
+        from timelink.api.projects import maybe_register_project
+
+        maybe_register_project(self.project_home)
 
     def __repr__(self):
         return (
@@ -280,17 +286,11 @@ class TimelinkNotebook:
             ifiles_df = pandas.DataFrame(ifiles)
             # convert the column "status" to the enum value
             ifiles_df["status"] = ifiles_df["status"].apply(lambda x: x.value)
-            ifiles_df["import_status"] = ifiles_df["import_status"].apply(
-                lambda x: x.value
-            )
+            ifiles_df["import_status"] = ifiles_df["import_status"].apply(lambda x: x.value)
             # convert the column "import_errors" to int with NA as 0
             # https://stackoverflow.com/questions/21287624/convert-pandas-column-containing-nans-to-dtype-int
-            ifiles_df["import_errors"] = (
-                ifiles_df["import_errors"].astype("Int64").fillna(0)
-            )
-            ifiles_df["import_warnings"] = (
-                ifiles_df["import_warnings"].astype("Int64").fillna(0)
-            )
+            ifiles_df["import_errors"] = ifiles_df["import_errors"].astype("Int64").fillna(0)
+            ifiles_df["import_warnings"] = ifiles_df["import_warnings"].astype("Int64").fillna(0)
 
             return ifiles_df
         else:
@@ -340,9 +340,7 @@ class TimelinkNotebook:
         else:
             return []
 
-    def get_import_rpt(
-        self, file_spec: pandas.DataFrame | str, rows=None, match_path=False, **kwargs
-    ):
+    def get_import_rpt(self, file_spec: pandas.DataFrame | str, rows=None, match_path=False, **kwargs):
         """Show the import report for a given file specification
 
         Args:
@@ -385,16 +383,11 @@ class TimelinkNotebook:
         rpt = ""
         if isinstance(file_spec, pandas.DataFrame):
             if rows is None:
-                raise ValueError(
-                    "The 'rows' argument must be present "
-                    "if the file_spec is a DataFrame"
-                )
+                raise ValueError("The 'rows' argument must be present " "if the file_spec is a DataFrame")
             elif type(rows) is not list:
                 rows = [rows]
             if len(rows) == 0:
-                raise ValueError(
-                    "The 'rows' argument must be a non-empty list, or an integer"
-                )
+                raise ValueError("The 'rows' argument must be a non-empty list, or an integer")
 
             paths = self.get_file_paths(file_spec, rows, "rpt_url")
             for file in paths:

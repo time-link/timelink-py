@@ -93,7 +93,6 @@ def kleio_server():
     # there (or edit these variables locally for ad-hoc runs).
     kleio_image = test_settings.use_kleio_image
     kleio_version = test_settings.use_kleio_version
-    kleio_external_port = 8089
     timeout_secs = 300
 
     if local:
@@ -103,12 +102,15 @@ def kleio_server():
         print("Kleio server attached", server.get_url())
         print("Kleio server version", server.get_version_info())
     else:
+        # No pinned external port: KleioServer.start picks a free one, so
+        # the suite does not collide with Kleio servers already running
+        # for other work on the machine (a long-lived container on the
+        # previously fixed 8089 once broke the whole session fixture).
         server = KleioServer.start(
             # KLEIO_HOME comes from tests/__init__.py shared test configuration.
             kleio_home=test_settings.KLEIO_HOME,
             kleio_image=kleio_image,
             kleio_version=kleio_version,
-            kleio_external_port=kleio_external_port,
             # Single worker for deterministic tests: with the default of 3
             # workers, requests are routed to any of them and a worker that
             # is still (re)loading its RPC methods answers -32601 Method not
@@ -189,15 +191,11 @@ def fake_user(monkeypatch):
     """Fake logged in user."""
 
     from nicegui import app
+
     monkeypatch.setattr(
         type(app.storage),
         "user",
-        property(lambda self: {
-            "username": "test_user",
-            "user_id": 1,
-            "is_admin": False,
-            "projects_loaded": True
-        })
+        property(lambda self: {"username": "test_user", "user_id": 1, "is_admin": False, "projects_loaded": True}),
     )
     return app.storage.user
 
@@ -207,14 +205,31 @@ def fake_admin(monkeypatch):
     """Fake logged in user."""
 
     from nicegui import app
+
     monkeypatch.setattr(
         type(app.storage),
         "user",
-        property(lambda self: {
-            "username": "admin_test_user",
-            "user_id": 2,
-            "is_admin": True,
-            "projects_loaded": True
-        })
+        property(lambda self: {"username": "admin_test_user", "user_id": 2, "is_admin": True, "projects_loaded": True}),
     )
     return app.storage.user
+
+
+@pytest.fixture(autouse=True)
+def _isolated_mcp_project_registry(tmp_path, monkeypatch):
+    """Keep the machine project registry out of the test suite.
+
+    The MCP database index unions the project registry
+    (~/.timelink/projects.json); without this isolation, projects
+    registered on the development machine leak into tests that build
+    synthetic homes. An explicit ``registry`` setting is still honored.
+    """
+    from pathlib import Path
+
+    from timelink.mcp.config import McpSettings
+
+    isolated = tmp_path / "projects.json"
+    monkeypatch.setattr(
+        McpSettings,
+        "resolved_registry",
+        lambda self: Path(self.registry).expanduser() if self.registry else isolated,
+    )

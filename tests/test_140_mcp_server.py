@@ -595,3 +595,112 @@ def test_multiproject_name_collisions(tmp_path):
         db_info("users")
     finally:
         configure(restore)
+
+
+# ------------------------------------------------------- project registry
+
+
+def test_registry_scattered_projects(tmp_path):
+    """Registered projects outside the home join discovery and resolution.
+
+    Needs no Kleio server — empty databases created directly through the
+    library, as the test_010 fixtures do.
+    """
+    from timelink.api.projects import register_project, registered_projects, unregister_project
+    from timelink.mcp.context import get_context
+
+    home = tmp_path / "home"
+    TimelinkDatabase("shared", "sqlite", db_path=str(home / "projects" / "alpha" / "database" / "sqlite"))
+    # a project living outside the home, anywhere on the machine
+    scattered = tmp_path / "elsewhere" / "dehergne-repertoire"
+    TimelinkDatabase("dehergne", "sqlite", db_path=str(scattered / "database" / "sqlite"))
+    registry = tmp_path / "projects.json"
+
+    register_project(scattered, registry_path=registry)
+    assert [e["name"] for e in registered_projects(registry)] == ["dehergne-repertoire"]
+
+    restore = get_context().settings
+    configure(McpSettings(db_type="sqlite", home=str(home), registry=str(registry)))
+    try:
+        # discovery: home project plus the registered one, with source
+        projects = {p["name"]: p for p in list_projects()["projects"]}
+        assert set(projects) == {"alpha", "dehergne-repertoire"}
+        assert projects["alpha"]["source"] == "home"
+        assert projects["dehergne-repertoire"]["source"] == "registry"
+        assert [d["name"] for d in projects["dehergne-repertoire"]["databases"]] == ["dehergne"]
+
+        # databases: the registered project's db joins, annotated with its name
+        entries = {(d["name"], d["project"]) for d in list_databases()["databases"]}
+        assert ("dehergne", "dehergne-repertoire") in entries
+        assert ("shared", "alpha") in entries
+
+        # the registered project/name form connects and queries
+        info = db_info("dehergne-repertoire/dehergne")
+        assert any(t["name"] == "persons" for t in info["tables"])
+
+        # same database name in home and registry: bare name is ambiguous
+        # with both qualified candidates listed
+        TimelinkDatabase("dehergne", "sqlite", db_path=str(home / "projects" / "beta" / "database" / "sqlite"))
+        try:
+            db_info("dehergne")
+            raise AssertionError("bare name should be ambiguous")
+        except ValueError as exc:
+            assert "ambiguous" in str(exc)
+            assert "beta/dehergne" in str(exc)
+            assert "dehergne-repertoire/dehergne" in str(exc)
+    finally:
+        configure(restore)
+
+    # unregister removes the project from discovery and resolution
+    configure(McpSettings(db_type="sqlite", home=str(home), registry=str(registry)))
+    try:
+        removed = unregister_project("dehergne-repertoire", registry_path=registry)
+        assert removed is not None
+        assert all(d["project"] != "dehergne-repertoire" for d in list_databases()["databases"])
+    finally:
+        configure(restore)
+
+
+def test_registry_validation_and_guards(tmp_path, monkeypatch):
+    from timelink.api.projects import maybe_register_project, register_project
+
+    registry = tmp_path / "projects.json"
+    not_a_project = tmp_path / "plain"
+    not_a_project.mkdir()
+    with pytest.raises(ValueError, match="not a timelink project"):
+        register_project(not_a_project, registry_path=registry)
+
+    first = tmp_path / "first-project"
+    (first / "sources").mkdir(parents=True)
+    register_project(first, registry_path=registry)
+    second = tmp_path / "second-project"
+    (second / "sources").mkdir(parents=True)
+    with pytest.raises(ValueError, match="already registered"):
+        register_project(second, name="first-project", registry_path=registry)
+    # re-registering the same path under a new name does not duplicate
+    entry = register_project(first, name="renamed", registry_path=registry)
+    assert entry["name"] == "renamed"
+
+    # auto-registration guards: temp dirs and fixture homes are skipped.
+    # tempfile.gettempdir() is pinned to a directory we control so the
+    # test is hermetic: on CI the pytest tmp_path itself lives under the
+    # system temp dir, which would trigger the guard for every fixture.
+    import tempfile
+
+    system_tmp = tmp_path / "system-tmp"
+    system_tmp.mkdir()
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(system_tmp))
+    throwaway = system_tmp / "thrown-away"
+    (throwaway / "sources").mkdir(parents=True)
+    assert maybe_register_project(throwaway, registry_path=registry) is None
+
+    fixture_home = tmp_path / "somewhere" / "timelink-home" / "proj"
+    (fixture_home / "sources").mkdir(parents=True)
+    assert maybe_register_project(fixture_home, registry_path=registry) is None
+    monkeypatch.setenv("TIMELINK_AUTO_REGISTER", "0")
+    assert maybe_register_project(first, registry_path=registry) is None
+    monkeypatch.delenv("TIMELINK_AUTO_REGISTER")
+    # a real project outside those guards is auto-registered silently
+    real = tmp_path / "real-project"
+    (real / "database").mkdir(parents=True)
+    assert maybe_register_project(real, registry_path=registry) is not None

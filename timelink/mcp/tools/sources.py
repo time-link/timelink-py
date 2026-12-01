@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import time
+from pathlib import Path
 
 from timelink.kleio import KleioFile
 from timelink.kleio.importer import import_from_xml
@@ -57,18 +58,28 @@ def _db_and_server(database: str):
 def _source_path(ctx, database: str, path: str | None) -> str:
     """Resolve a tool's ``path`` argument to a Kleio-server path.
 
-    None/"" (the default) scopes to the database's own project —
-    ``projects/<project>/sources`` in a multi-project home, ``sources``
-    in a single-project home — so one project's update never touches
-    another's files. An explicit path overrides; "/" reaches the whole
-    server.
+    None/"" (the default) scopes to the database's own project — the
+    project's ``sources`` directory at its position under the home — so
+    one project's update never touches another's files. An explicit path
+    overrides; "/" reaches the whole server.
     """
     if path:
         return path
-    project = ctx.databases.project_of(database)
-    if project:
-        return f"projects/{project}/sources"
-    return "sources"
+    info = ctx.databases.project_info(database)
+    root = ctx.settings.resolved_sqlite_root()
+    project_dir = Path(info["project_dir"]) if info and info.get("project_dir") else None
+    if project_dir is None:
+        return "sources"  # database outside any project (home root/system)
+    if project_dir == root:
+        return "sources"  # single-project home: the root is the project
+    if project_dir.is_relative_to(root):
+        return project_dir.relative_to(root).joinpath("sources").as_posix()
+    raise ValueError(
+        f"project '{info['project']}' lives at {project_dir}, outside the configured "
+        f"home {root}: its Kleio sources are not served by this server's Kleio "
+        "server. Run another server with TIMELINK_MCP_HOME set to that project, "
+        "or pass an explicit path on a server that serves it."
+    )
 
 
 def _import_status(db, path: str, recurse: bool, status: str | None):

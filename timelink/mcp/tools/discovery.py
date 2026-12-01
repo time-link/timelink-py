@@ -123,7 +123,9 @@ def register(mcp) -> None:
     mcp.tool(
         name="list_projects",
         description=(
-            "List the Timelink projects under the configured timelink home. "
+            "List the Timelink projects under the configured home plus every "
+            "project registered on this machine (timelink project add); entries "
+            "carry source: home|registry. "
             "Projects are detected structurally (a .timelink-project marker or a "
             "database/, structures/ or sources/ child directory), not from "
             "database files, so projects without a database yet are listed too "

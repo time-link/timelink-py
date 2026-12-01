@@ -37,12 +37,14 @@ from pathlib import Path
 DB_TYPE_ENV = "TIMELINK_MCP_DB_TYPE"
 HOME_ENV = "TIMELINK_MCP_HOME"
 SQLITE_ROOT_ENV = "TIMELINK_MCP_SQLITE_ROOT"
+REGISTRY_ENV = "TIMELINK_MCP_REGISTRY"
 KLEIO_URL_ENV = "TIMELINK_MCP_KLEIO_URL"
 KLEIO_TOKEN_ENV = "TIMELINK_MCP_KLEIO_TOKEN"
 MAX_ROWS_ENV = "TIMELINK_MCP_MAX_ROWS"
 
 DEFAULT_MAX_ROWS = 500
 DEFAULT_HOME = "~/.timelink"
+DEFAULT_REGISTRY = "~/.timelink/projects.json"
 VALID_DB_TYPES = ("sqlite", "postgres")
 
 
@@ -59,6 +61,10 @@ class McpSettings:
             where databases are not under the home: a query-only
             deployment with no Kleio sources, or databases kept elsewhere
             or scope narrowed to one directory. None resolves to the home.
+        registry: the machine project registry (``~/.timelink/projects.json``
+            by default, see ``timelink project add``). Registered projects
+            anywhere on the machine join the database index, reachable by
+            their registered ``project/name``.
         kleio_url: url of an already running Kleio server to attach to
             (preferred over starting one when set, together with
             ``kleio_token``).
@@ -69,6 +75,7 @@ class McpSettings:
     db_type: str = "sqlite"
     home: str | None = None
     sqlite_root: str | None = None
+    registry: str | None = None
     kleio_url: str | None = None
     kleio_token: str | None = None
     max_rows: int = DEFAULT_MAX_ROWS
@@ -89,6 +96,7 @@ class McpSettings:
             db_type=db_type,
             home=env.get(HOME_ENV),
             sqlite_root=env.get(SQLITE_ROOT_ENV),
+            registry=env.get(REGISTRY_ENV),
             kleio_url=env.get(KLEIO_URL_ENV),
             kleio_token=env.get(KLEIO_TOKEN_ENV),
             max_rows=max_rows,
@@ -103,3 +111,7 @@ class McpSettings:
         if self.sqlite_root:
             return Path(self.sqlite_root).expanduser()
         return self.resolved_home()
+
+    def resolved_registry(self) -> Path:
+        """The machine project registry file."""
+        return Path(self.registry or DEFAULT_REGISTRY).expanduser()
