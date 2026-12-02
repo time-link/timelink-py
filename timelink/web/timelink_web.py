@@ -73,7 +73,7 @@ def _public_project_exists() -> bool:
 
     now = time.monotonic()
     cache = getattr(_public_project_exists, "_cache", None)
-    if cache and now - cache[0] < 30:
+    if cache and now - cache[0] < 5:
         return cache[1]
     result = False
     try:
@@ -114,6 +114,11 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
         # anonymous requests
         if path in {'/login', '/github/login', '/github/callback'}:
+            return await call_next(request)
+        if path.startswith('/_nicegui'):
+            # nicegui static assets and websockets must load for the
+            # login page itself to render (regression guard: without
+            # this the anonymous redirect breaks the login page)
             return await call_next(request)
         if path.startswith('/api'):
             # API callers get a 401, not a login-page redirect

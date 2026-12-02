@@ -9,7 +9,6 @@ from timelink.api.models import Entity
 from timelink.api.schemas import EntityAttrRelSchema
 from timelink.web.models import Activity
 from timelink.web.backend.solr_wrapper import SolrWrapper
-from timelink.web.backend.search_backend import create_search_backend
 from timelink.web.backend.timelink_app_wrapper import TimelinkWebApp
 from pathlib import Path
 from sqlalchemy import select, func
@@ -74,13 +73,9 @@ async def run_setup(home_path: Path, job_scheduler: AsyncIOScheduler, database_t
         solr_manager=solr_manager,
         job_scheduler=job_scheduler)
 
-    if timelink_web_app_settings.database is not None:
-        timelink_web_app_settings.search_backend = create_search_backend(
-            database_type,
-            timelink_web_app_settings.database.engine,
-            solr_manager=solr_manager)
-        timelink_web_app_settings.search_backend.setup()
-
+    # note: the search backend is created in run_db_setup when the
+    # project database is loaded; creating it here would bind it to the
+    # wrong (startup placeholder) database engine
     return timelink_web_app_settings
 
 

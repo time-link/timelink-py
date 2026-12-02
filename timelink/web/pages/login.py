@@ -136,10 +136,8 @@ class Login:
                         ).classes('bg-orange-500 text-white')
                         ui.button("Cancel", on_click=github_dialog.close).classes('bg-gray-300')
 
-                google_dialog = ui.dialog()
-                with google_dialog, ui.card():
-                    ui.label("Google login coming soon!").classes('text-orange-500 text-center')
-                    ui.button('OK', on_click=google_dialog.close).classes('mt-2 bg-orange-500 text-white')
+                # Decision D6.2: GitHub-only OAuth for now; Google/other
+                # providers can be added later without schema changes.
                 with ui.row():
                     if github_login.GITHUB_CLIENT_ID and github_login.GITHUB_CLIENT_SECRET:
                         with ui.button(
@@ -150,14 +148,6 @@ class Login:
                             ui.image(
                                 'https://github.githubassets.com/assets/GitHub-Mark-ea2971cee799.png'
                             ).classes('w-12 rounded-full')
-                    with ui.button(
-                        on_click=google_dialog.open
-                    ).classes(
-                        'p-1 rounded-full bg-transparent hover:bg-gray-100 transition'
-                    ):
-                        ui.image(
-                            'https://cdn.iconscout.com/icon/free/png-256/free-google-icon-svg-download-png-189813.png'
-                        ).classes('w-12 rounded-full')
 
             ui.label("Accounts are created by the project administrator.").classes(
                 'text-xs italic text-gray-500')

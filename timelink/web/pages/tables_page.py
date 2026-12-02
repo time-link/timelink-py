@@ -16,8 +16,8 @@ class TablesPage:
 
     """Pages to display tables"""
     def __init__(self, timelink_app) -> None:
+        self.timelink_app = timelink_app
         self.solr_manager = timelink_app.solr_manager
-        self.search_backend = timelink_app.search_backend
         self.database = timelink_app.database
         self.kserver = timelink_app.kleio_server
         self.show_desc = False
@@ -986,7 +986,7 @@ class TablesPage:
                 .highlight-cell:hover { color: orange; font-weight: bold; cursor: pointer; }
                 </style>''')
 
-        results = self.search_backend.search(freeform_search)
+        results = self.timelink_app.search_backend.search(freeform_search)
 
         result_list = []
 

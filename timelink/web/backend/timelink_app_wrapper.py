@@ -19,7 +19,7 @@ from timelink.api.schemas import EntityAttrRelSchema
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from timelink.kleio.kleio_server import KleioServer
 from timelink.web.backend.solr_wrapper import SolrWrapper
-from timelink.web.backend.search_backend import SearchBackend
+from timelink.web.backend.search_backend import SearchBackend, create_search_backend
 from apscheduler.events import EVENT_JOB_EXECUTED, EVENT_JOB_ERROR
 from passlib.hash import argon2
 
@@ -335,6 +335,11 @@ class TimelinkWebApp:
 
             # Attach the Kleio server for that project - TODO : it should be the project's kleio url
             db.set_kleio_server(self.kleio_server)
+
+            # search backend follows the project's database engine (D5)
+            self.search_backend = create_search_backend(
+                self.db_type, db.engine, solr_manager=self.solr_manager)
+            self.search_backend.setup()
 
             return db
 

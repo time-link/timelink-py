@@ -35,7 +35,7 @@ def header(responsive: bool = True):
         ui.link('Search', '/search').classes('text-lg font-bold no-underline')
         ui.separator()
         ui.link('Project Management', '/project_admin').classes('text-lg font-bold no-underline')
-        if app.storage.user["is_admin"]:
+        if app.storage.user.get("is_admin", False):
             ui.separator()
             ui.link('Users', '/admin/users').classes('text-lg font-bold no-underline')
             ui.separator()
@@ -50,7 +50,7 @@ def header(responsive: bool = True):
         ui.label('Timelink Web Interface').classes('font-bold text-lg')
         ui.space()
         with ui.row():
-            ui.label(f'Logged in as {app.storage.user["username"]}').classes('font-bold mt-2')
+            ui.label(f'Logged in as {app.storage.user.get("username", "guest")}').classes('font-bold mt-2')
             ui.button("Logout", on_click=logout).classes('text-white font-bold no-underline')
 
     with ui.column().classes('w-full'):
