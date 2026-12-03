@@ -2,7 +2,7 @@ import pytest
 from timelink.web.pages.sources_page import Sources
 from types import SimpleNamespace
 from pathlib import Path
-from unittest.mock import MagicMock, AsyncMock
+from unittest.mock import MagicMock, AsyncMock, patch
 import asyncio
 from nicegui import ui
 
@@ -300,35 +300,29 @@ def test_update_grid(tmp_path, cli_mode):
 
 
 def test_handle_home_click(tmp_path):
-    page = SimpleNamespace(
-        path=None,
-        refresh_path=MagicMock(),
-        update_grid=MagicMock(),
-    )
+    """Clicking a breadcrumb navigates to the folder's own URL."""
+    (tmp_path / "sub").mkdir()
 
-    Sources._handle_home_click(page, str(tmp_path))
+    page = SimpleNamespace(upper_limit=tmp_path)
+    page._navigate_to = lambda p: Sources._navigate_to(page, p)
 
-    assert page.path == tmp_path
-    page.refresh_path.assert_called_once()
-    page.update_grid.assert_called_once()
+    with patch("timelink.web.pages.sources_page.ui.navigate.to") as nav:
+        Sources._handle_home_click(page, str(tmp_path / "sub"))
+        nav.assert_called_once_with("/sources/sub")
 
 
 def test_handle_cell_click(tmp_path):
+    """Clicking a folder navigates to the folder's own URL."""
     subfolder = tmp_path / "subfolder"
     subfolder.mkdir()
 
-    page = SimpleNamespace(
-        path=None,
-        refresh_path=MagicMock(),
-        update_grid=MagicMock(),
-    )
+    page = SimpleNamespace(upper_limit=tmp_path)
+    page._navigate_to = lambda p: Sources._navigate_to(page, p)
 
     event = SimpleNamespace(args={"colId": "folder_name", "data": {"path": str(subfolder)}})
-    Sources._handle_cell_click(page, event)
-
-    assert page.path == subfolder
-    page.refresh_path.assert_called_once()
-    page.update_grid.assert_called_once()
+    with patch("timelink.web.pages.sources_page.ui.navigate.to") as nav:
+        Sources._handle_cell_click(page, event)
+        nav.assert_called_once_with(f"/sources/{subfolder.name}")
 
 
 @pytest.mark.parametrize("translate, import_", [(True, False), (False, True), (True, True), (False, False)])

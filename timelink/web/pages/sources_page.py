@@ -47,6 +47,10 @@ class Sources:
         async def register():
             await self.sources_page()
 
+        @ui.page('/sources/{subpath:path}')
+        async def register_subpath(subpath: str):
+            await self.sources_page(subpath)
+
     async def scheduled_refresh_imported_files(self):
         """Job trigger to refresh imported files."""
 
@@ -70,9 +74,34 @@ class Sources:
             name for name, f in self.imported_files_dict.items() if (f.import_errors or 0) > 0
         ]
 
-    async def sources_page(self):
+    async def sources_page(self, subpath: str = None):
+        """Render the sources page.
+
+        Args:
+            subpath: optional path relative to the kleio home, so that
+                a given folder / source list has its own bookmarkable
+                URL (/sources/<relative path>).
+        """
+        base = Path(self.kserver.kleio_home).expanduser().resolve()
+        initial = base
+        title_suffix = ""
+        if subpath:
+            candidate = (base / subpath).resolve()
+            # only paths inside the kleio home are allowed; a file
+            # selects its containing folder (the file list view)
+            if candidate.is_relative_to(base):
+                if candidate.is_file() and candidate.suffix == ".cli":
+                    candidate = candidate.parent
+                if candidate.is_dir():
+                    initial = candidate
+                    rel = candidate.relative_to(base)
+                    title_suffix = f" — {rel}" if str(rel) else ""
+            else:
+                ui.notify('Path outside the sources home is not allowed.',
+                          type='negative')
+
         with navbar.header():
-            ui.page_title("Sources")
+            ui.page_title(f"Sources{title_suffix}")
 
             with ui.card().tight().classes("w-full border-0 border-gray-300 rounded-none shadow-none"):
                 with ui.tabs() as self.tabs:
@@ -99,6 +128,7 @@ class Sources:
                             .import-cell:hover { color: purple; font-weight: bold; cursor: pointer; }
                             </style>''')
 
+                        self.path = initial
                         self.path_container_row = ui.row()
 
                         with self.path_container_row:
@@ -107,7 +137,7 @@ class Sources:
                                 "home: "
                             ).classes(
                                 "-mr-2 font-bold text-xs highlight-cell cursor-pointer"
-                            ).on("Click", lambda path=self.kserver.kleio_home: self._handle_home_click(path))
+                            ).on("Click", lambda: ui.navigate.to('/sources'))
 
                         with ui.grid(columns=3).classes("w-full"):
                             with ui.column().classes("col-span-2 mr-4"):
@@ -115,7 +145,7 @@ class Sources:
                                     await self._render_directory_viewer()
 
                             self.display_table_container = ui.column().classes("col-span-1")
-                            self.display_update_column(filepath=self.kserver.kleio_home)
+                            self.display_update_column(filepath=str(self.path))
 
                         ui.separator()
                         ui.label(
@@ -402,10 +432,12 @@ class Sources:
                 self.render_file_tree(dir_import_error_files, filepath)
 
     async def _render_directory_viewer(self):
-        """View of the source files available on the current timelink home."""
+        """View of the source files available on the current timelink home.
 
-        self.path = Path(self.kserver.kleio_home).expanduser()
-        self.upper_limit = self.path
+        self.path is set by sources_page from the URL before this runs.
+        """
+
+        self.upper_limit = Path(self.kserver.kleio_home).expanduser()
 
         with ui.column().classes("w-full h-[calc(90vh-64px)]"):
 
@@ -577,21 +609,27 @@ class Sources:
 
         grid_select.update()
 
+    def _navigate_to(self, path: Path):
+        """Navigate to a sources folder as its own bookmarkable URL."""
+
+        rel = path.relative_to(self.upper_limit)
+        if str(rel):
+            ui.navigate.to(f'/sources/{rel}')
+        else:
+            ui.navigate.to('/sources')
+
     def _handle_home_click(self, home_path: str):
         """Event handler for returning to initial path."""
 
-        self.path = Path(home_path)
-        self.refresh_path()
-        self.update_grid()
+        self._navigate_to(Path(home_path))
 
     def _handle_cell_click(self, e: events.GenericEventArguments) -> None:
         """Refresh the grid with the new subdirectory when clicking on a new folder."""
 
         if e.args["colId"] == "folder_name":
-            self.path = Path(e.args['data']['path'])
-            if self.path.is_dir():
-                self.refresh_path()
-                self.update_grid()
+            new_path = Path(e.args['data']['path'])
+            if new_path.is_dir():
+                self._navigate_to(new_path)
 
     def _handle_cell_value_changed(self, e: events.GenericEventArguments) -> None:
         """Track which files to translate/import based on the checkboxes that are being selected/deselected."""
@@ -619,6 +657,11 @@ class Sources:
         subpath = self.kserver.kleio_home
 
         with self.path_container_row:
+            # root entry, so the breadcrumb (and the current position)
+            # is visible even at the top of the tree
+            if not parts:
+                ui.label(Path(self.upper_limit).name).classes(
+                    "-mr-2 font-bold text-xs text-orange-500")
             for i, part in enumerate(parts):
 
                 subpath = self.upper_limit.joinpath(*parts[:i + 1])
