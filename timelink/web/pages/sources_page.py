@@ -3,6 +3,7 @@ from pathlib import Path
 from nicegui import ui, events, run
 from collections import defaultdict
 import asyncio
+from types import SimpleNamespace
 
 
 class Sources:
@@ -304,17 +305,33 @@ class Sources:
             with ui.card().tight().classes("w-full bg-blue-100 text-orange-500 font-bold"):
                 ui.label("Recent Changes").classes("ml-1 mt-1 mb-1")
 
-            with ui.row().classes("justify-between w-full"):
-                ui.label("Need translation").classes("border-b text-blue-900")
-                ui.label(
-                    str(sum(1 for f in directory_imported_files.values() if f.status.name == "T"))
-                ).classes("border-b text-blue-900 mr-4")
+            need_translation = sum(
+                1 for f in directory_imported_files.values() if f.status.name == "T")
+            need_import = sum(
+                1 for f in directory_imported_files.values()
+                if f.import_status.name in ("N", "U"))
 
-            with ui.row().classes("justify-between w-full"):
-                ui.label("Need import").classes("border-b text-blue-900")
-                ui.label(
-                    str(sum(1 for f in directory_imported_files.values() if f.import_status.name in ("N", "U")))
-                ).classes("border-b text-blue-900 mr-4")
+            with ui.row().classes("justify-between w-full items-center"):
+                ui.label("Need translation").classes("text-blue-900")
+                with ui.row().classes("items-center gap-1"):
+                    ui.button(
+                        'Translate all',
+                        on_click=lambda: self.queue_all_translations()
+                    ).props('dense unelevated size=sm color=positive').classes(
+                        'mr-2'
+                    ).tooltip('Queue every file that needs translation')
+                    ui.label(str(need_translation)).classes("text-blue-900 mr-2")
+
+            with ui.row().classes("justify-between w-full items-center"):
+                ui.label("Need import").classes("text-blue-900")
+                with ui.row().classes("items-center gap-1"):
+                    ui.button(
+                        'Import all',
+                        on_click=lambda: self.queue_all_imports()
+                    ).props('dense unelevated size=sm color=positive').classes(
+                        'mr-2'
+                    ).tooltip('Queue every translated file not yet in the database')
+                    ui.label(str(need_import)).classes("text-blue-900 mr-2")
 
             with ui.card().tight().classes("w-full bg-blue-100 text-orange-500 font-bold"):
                 ui.label("Review Needed").classes("ml-1 mt-1 mb-1")
@@ -683,7 +700,7 @@ class Sources:
             self.display_update_column(filepath=subpath)
 
     async def process_files(self, checkbox_type: str):
-        """Send files to translate and/or import."""
+        """Send the files checked in the current file grid to translate/import."""
 
         files_to_process = []
         data = self.file_grid.options.get('rowData', []) or []
@@ -697,21 +714,54 @@ class Sources:
             return
 
         verb = "translated" if checkbox_type == 'translate_checkbox' else "imported"
+        self._queue_files(files_to_process, verb)
+        self.display_update_column(filepath=Path(files_to_process[0][0]).parent.resolve())
+        self._navigate_to(Path(files_to_process[0][0]).parent.resolve())
+
+    def _queue_files(self, files_to_process: list, verb: str):
+        """Queue files (translated/imported verb) into background tasks."""
 
         if verb == "imported":
             self.queued_for_import += len(files_to_process)
             self.import_queue.extend([f[1] for f in files_to_process])
             for file in files_to_process:
                 self.imported_files_dict[file[0]].import_warning_rpt = "QT"
-                with ui.row():
-                    asyncio.create_task(self._run_import_background(self.imported_files_dict[file[0]]))
+                asyncio.create_task(self._run_import_background(self.imported_files_dict[file[0]]))
         else:
-            self.translate_queue = [f[1] for f in files_to_process]
-            self.queued_for_translate = len(files_to_process)
+            self.queued_for_translate += len(files_to_process)
+            self.translate_queue.extend([f[1] for f in files_to_process])
             for file in files_to_process:
+                self.imported_files_dict[file[0]].status = SimpleNamespace(name="Q")
                 asyncio.create_task(self._run_translate_background(self.imported_files_dict[file[0]]))
-        self.display_update_column(filepath=Path(files_to_process[0][0]).parent.resolve())
-        self._handle_home_click(Path(files_to_process[0][0]).parent.resolve())
+
+    def queue_all_translations(self):
+        """Translate in one click every file the kleio server marks as needing translation."""
+
+        files = [
+            [path, file.name]
+            for path, file in self.imported_files_dict.items()
+            if getattr(file.status, "name", None) == "T"
+        ]
+        if not files:
+            ui.notify('No files need translation.', type='info')
+            return
+        ui.notify(f'Queued {len(files)} files for translation...')
+        self._queue_files(files, "translated")
+
+    def queue_all_imports(self):
+        """Import in one click every translated file not yet in the database."""
+
+        files = [
+            [path, file.name]
+            for path, file in self.imported_files_dict.items()
+            if getattr(file.import_status, "name", None) in ("N", "U")
+            and getattr(file.status, "name", None) == "V"
+        ]
+        if not files:
+            ui.notify('No files need import.', type='info')
+            return
+        ui.notify(f'Queued {len(files)} files for import...')
+        self._queue_files(files, "imported")
 
     async def _run_import_background(self, file):
         async with self.import_lock:

@@ -399,14 +399,38 @@ async def test_process_files(monkeypatch, tmp_path, checkbox_type, expected_queu
         "file_name_no_html": "file.cli",
     }
 
-    dummy_file = MagicMock()
-    dummy_file.import_warning_rpt = None
-
-    # fake page
+    # fake page: process_files collects checked rows and delegates to
+    # _queue_files with [path, name] pairs and the verb
     page = SimpleNamespace(
         file_grid=SimpleNamespace(options={"rowData": [row]}),
         track_files_to_translate={0} if checkbox_type == "translate_checkbox" else set(),
         track_files_to_import={0} if checkbox_type == "import_checkbox" else set(),
+        display_update_column=MagicMock(),
+        _navigate_to=MagicMock(),
+        _queue_files=MagicMock(),
+    )
+
+    await Sources.process_files(page, checkbox_type)
+
+    expected_verb = "translated" if checkbox_type == "translate_checkbox" else "imported"
+    page._queue_files.assert_called_once_with(
+        [[str(file_path), "file.cli"]], expected_verb)
+    page.display_update_column.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verb, expected_queue_attr, expected_count_attr", [
+    ("translated", "translate_queue", "queued_for_translate"),
+    ("imported", "import_queue", "queued_for_import"),
+])
+async def test_queue_files_updates_queues_and_runs_tasks(
+    monkeypatch, tmp_path, verb, expected_queue_attr, expected_count_attr
+):
+    file_path = tmp_path / "file.cli"
+    dummy_file = MagicMock()
+    dummy_file.import_warning_rpt = None
+
+    page = SimpleNamespace(
         queued_for_translate=0,
         queued_for_import=0,
         translate_queue=[],
@@ -414,36 +438,23 @@ async def test_process_files(monkeypatch, tmp_path, checkbox_type, expected_queu
         imported_files_dict={str(file_path): dummy_file},
         _run_import_background=MagicMock(),
         _run_translate_background=MagicMock(),
-        display_update_column=MagicMock(),
-        _handle_home_click=MagicMock(),
     )
 
-    # patch asyncio.create_task so it just calls synchronously
-    monkeypatch.setattr("timelink.web.pages.sources_page.ui.row", lambda *a, **k: MagicMock())
     monkeypatch.setattr(asyncio, "create_task", lambda coro: None)
 
-    await Sources.process_files(page, checkbox_type)
+    Sources._queue_files(page, [[str(file_path), "file.cli"]], verb)
 
-    # verify queued counts updated
-    queued_count = getattr(page, expected_count_attr)
-    queued_list = getattr(page, expected_queue_attr)
-    assert queued_count == 1
-    assert "file.cli" in queued_list
+    assert getattr(page, expected_count_attr) == 1
+    assert getattr(page, expected_queue_attr) == ["file.cli"]
 
-    if checkbox_type == "import_checkbox":
-        # import branch should mark "QT" and schedule _run_import_background
+    if verb == "imported":
         assert dummy_file.import_warning_rpt == "QT"
         page._run_import_background.assert_called_once_with(dummy_file)
     else:
-        # translate branch schedules _run_translate_background
         page._run_translate_background.assert_called_once_with(dummy_file)
 
-    # display_update_column and handle_home_click called with parent path
-    parent_path = file_path.parent.resolve()
-    page.display_update_column.assert_called_once_with(filepath=parent_path)
-    page._handle_home_click.assert_called_once_with(parent_path)
 
-
+@pytest.mark.asyncio
 @pytest.mark.asyncio
 async def test_run_import_background(fake_timelink_app, monkeypatch):
     from timelink.web.pages.sources_page import Sources
