@@ -569,6 +569,8 @@ class Sources:
                 't_report': (
                     "Currently Translating"
                     if self.imported_files_dict[str(p)].status.name == "P"
+                    else "Queued for Translation"
+                    if self.imported_files_dict[str(p)].status.name == "Q"
                     else (
                         f'{self.imported_files_dict[str(p)].errors or 0} Errors, '
                         f'{self.imported_files_dict[str(p)].warnings or 0} Warnings'

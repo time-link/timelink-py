@@ -251,6 +251,43 @@ class DummyFile:
         self.modified_string = "2025-01-01"
 
 
+@pytest.mark.parametrize("status_name, expected_label", [
+    ("Q", "Queued for Translation"),
+    ("P", "Currently Translating"),
+    ("N", "File Not Translated Yet"),
+])
+def test_update_grid_translation_report_labels(tmp_path, status_name, expected_label):
+    """The Translation Report column reflects the kleio translation status."""
+    tmp_file = tmp_path / "file.cli"
+    tmp_file.write_text("dummy")
+
+    folder_grid = MagicMock()
+    folder_grid.options = {"rowData": []}
+    file_grid = MagicMock()
+    file_grid.options = {"rowData": []}
+    cli_buttons_row = MagicMock()
+
+    page = SimpleNamespace(
+        path=tmp_path,
+        upper_limit=tmp_path,
+        imported_files_dict={
+            str(tmp_file): DummyFile("file.cli", status=status_name,
+                                     errors=None, warnings=None)
+        },
+        folder_grid=folder_grid,
+        file_grid=file_grid,
+        cli_buttons_row=cli_buttons_row,
+        track_files_to_import=set(),
+        track_files_to_translate=set(),
+    )
+    page.has_cli_files = lambda p: True
+
+    Sources.update_grid(page)
+
+    row = file_grid.options["rowData"][0]
+    assert row["t_report"] == expected_label, row["t_report"]
+
+
 @pytest.mark.parametrize("cli_mode", [False, True])
 def test_update_grid(tmp_path, cli_mode):
 
