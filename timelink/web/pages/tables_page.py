@@ -24,7 +24,7 @@ class TablesPage:
 
     def register(self):
         @ui.page('/tables/persons')
-        def display_persons_page(value: str, type: str = None):
+        async def display_persons_page(value: str, type: str = None):
             with navbar.header():
                 if type:
                     ui.page_title(f"Search for {value} = {type}")
@@ -34,37 +34,37 @@ class TablesPage:
                     self._display_names(value)
 
         @ui.page('/tables/relations')
-        def display_relations_page(type: str, value: str | None = None, id: str | None = None, is_from: bool | None = True):
+        async def display_relations_page(type: str, value: str | None = None, id: str | None = None, is_from: bool | None = True):
             with navbar.header():
                 ui.page_title(f"Relations of Type {type.title()}")
                 self._display_relations_view(type, value, id, is_from)
 
         @ui.page('/tables/functions')
-        def display_functions_page(type: str):
+        async def display_functions_page(type: str):
             with navbar.header():
                 ui.page_title(f"Functions of Type {type.title()}")
                 self._display_functions_view(type)
 
         @ui.page('/tables/attributes')
-        def display_attr_page(attr_type: str, attr_value: str | None = None):
+        async def display_attr_page(attr_type: str, attr_value: str | None = None):
             with navbar.header():
                 ui.page_title(f"Attributes of Type {attr_type.title()}")
                 self._display_entity_with_attributes(attr_type, attr_value)
 
         @ui.page('/tables/geoentities')
-        def display_geo_page(name: str):
+        async def display_geo_page(name: str):
             with navbar.header():
                 ui.page_title("Geoentity Table")
                 self._display_geoentities(name)
 
         @ui.page('/tables/acts')
-        def display_act_page(name: str):
+        async def display_act_page(name: str):
             with navbar.header():
                 ui.page_title("Acts Table")
                 self._display_acts(name)
 
         @ui.page('/all_tables/{table_name}')
-        def display_tables_page(table_name: str, display_type: str, value: str):
+        async def display_tables_page(table_name: str, display_type: str, value: str):
             with navbar.header():
                 ui.page_title(f"{table_name.title()} Display")
                 self._display_tables(table_name, display_type, value)
