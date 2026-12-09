@@ -127,11 +127,12 @@ class TimelinkWebApp:
               so the home's real data is served without a projects/ tree.
         """
 
-        home = Path(self.timelink_home).expanduser()
+        home_str = getattr(self, "timelink_home", None)
+        home = Path(home_str).expanduser() if home_str else None
         database_url = self.sqlite_dir
         template_name = "Demo project"
         template_description = "Template project used for demo purposes"
-        if not (home / "projects").is_dir():
+        if home is not None and not (home / "projects").is_dir():
             sqlite_dir = home / "database" / "sqlite"
             candidates = sorted(sqlite_dir.glob("*.sqlite")) if sqlite_dir.is_dir() else []
             if candidates:
