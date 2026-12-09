@@ -66,7 +66,10 @@ discovered from it.
   use case needs bigger pages.
 * **Dates** are Timelink date strings compared lexically: `yyyy`,
   `yyyymm` or `yyyymmdd` (e.g. `dates_in=["1535","1600"]`, as used in the
-  tutorial notebook for `attribute_values`).
+  tutorial notebook for `attribute_values`). Kleio qualifiers and ranges
+  (`>1755`, `<1645`, `>1755:<1758`) are strings too and sort outside a
+  plain range: a `dates_in` filter drops them silently (see the
+  `structure` topic).
 * **Wildcards.** String filters passed to the library use SQL `LIKE`
   semantics (`%` any string, `_` one char). Lists mean exact IN-match.
   `entities_with_attribute` applies `LIKE` when `the_type`/`the_value` is a
@@ -76,11 +79,15 @@ discovered from it.
   `140338` in the tutorial) and in Kleio files.
 * Returns are JSON objects (DataFrames serialized as records); `null`
   results from the library become empty `rows: []`.
+* **Notes.** A page with no rows carries `note`, a string saying what was
+  checked and what to try next: a vocabulary miss names the closest
+  existing types or the frequent values; a relation search names the
+  relations the tool cannot show. Read it before retrying.
 
 ## 3. Proposed tools
 
 Names are unprefixed (the MCP server name `timelink` already namespaces
-them in clients). 19 tools in four groups.
+them in clients). 25 tools in eight groups.
 
 ### A. Discovery
 
@@ -142,9 +149,10 @@ connectable — the extension `TimelinkDatabase` opens.
 #### 3.3 `db_info`
 
 Connect to a database and report its contents: row counts per table,
-available entity classes, views, database (alembic) version. This is the
-"what is in this database" entry point, equivalent to the
-`tlnb.print_info()` / `tlnb.table_row_count_df()` cells in the tutorial.
+available entity classes, views, database (alembic) version, and how much
+of it is identified. This is the "what is in this database" entry point,
+equivalent to the `tlnb.print_info()` / `tlnb.table_row_count_df()` cells
+in the tutorial.
 
 | Param | Type | Default |
 |---|---|---|
@@ -152,10 +160,16 @@ available entity classes, views, database (alembic) version. This is the
 
 Library calls: `TimelinkDatabase(db_name, db_type)` (cached);
 `db.table_row_count()`; `db.get_models_ids()`; `db.view_names()`;
-`db.get_database_version()`.
+`db.get_database_version()`; `timelink.mcp.tools.identity.identity_summary(db)`.
 
 Returns: `{tables: [{name, rows}], entity_classes: [...], views: [...],
-version, kleio_server_attached: bool}`.
+version, kleio_server_attached: bool, identity, note}`. `identity` is
+`{real_entities, real_entities_by_user,
+real_entities_without_occurrences, links, links_by_status,
+linked_occurrences, identification_relations,
+identification_missing_destination}`; `note` reads the counts the way the
+data means them (persons are source occurrences) and names the identity
+tools.
 
 #### 3.4 `db_schema`
 
@@ -173,11 +187,12 @@ groups exist. Mirrors the `A2-database-explore.ipynb` cells
 Library calls: `db.describe(argument)`; `db.get_columns(name)`;
 `Entity.group_models` for the group mapping.
 
-Companion to this tool, the server exposes the static schema reference
-(`docs/mcp-db-structure-draft.md`, to become the MCP resource
-`timelink://schema/<database>`) with the conceptual model, table/view
-catalogue, date/id/wildcard conventions and query recipes. Tools reference
-it in their descriptions so agents know where to look before querying.
+Companion to this tool, the server carries the agent guide (§3.20): the
+`structure` topic holds the conceptual model, table/view catalogue,
+date/id/wildcard conventions and query recipes. It is packaged in
+`timelink/mcp/data/` as the single copy, served by `timelink_guide` and
+as resources (`timelink://guide/structure`, and for compatibility
+`timelink://schema/<database>`).
 
 ### B. Search by attribute
 
@@ -298,12 +313,17 @@ Library calls: `db.get_entity(id)` / `db.get_person(id)`;
 
 Search the relation space by type, value, date and/or the parties involved.
 Built on the `nrelations` view (relations joined with `named_entities` on
-both sides), which yields both parties' ids and names.
+both sides), which yields both parties' ids and names. **Coverage:** only
+relations between named entities (persons, objects, geoentities) are in
+the view; participation in acts (`function-in-act`, person → act) and
+relations with a missing party are not returned. An empty result carries a
+`note` saying how many matching relations exist and where to get them
+(`act_participants` / `entity_acts`, §3.23–3.24).
 
 | Param | Type | Default |
 |---|---|---|
 | `database` | string | required |
-| `relation_type` | string | none, LIKE allowed (e.g. `kinship%`, `function-in-act`) |
+| `relation_type` | string | none, LIKE allowed (e.g. `parentesco%`, `kinship%`) |
 | `relation_value` | string | none |
 | `origin_id` / `destination_id` | string | none |
 | `origin_name` / `destination_name` | string | none, LIKE allowed |
@@ -317,9 +337,13 @@ relation_value, relation_date`.
 
 #### 3.12 `entity_relations`
 
-All relations of one entity, outgoing and/or incoming, with the name and
-class of the other side. This is the "explore the relations of X" tool; the
-agent chains it to drill into specific counterparts.
+Relations of one entity, outgoing and/or incoming, with the name and
+class of the other side — the relations between named entities (kinship,
+professional, ...); participation in acts is not included (same coverage
+as §3.11, and the `note` of an empty result says so). This is the "explore
+the relations of X" tool; the agent chains it to drill into specific
+counterparts. The meta-relations have tools of their own: participation
+in acts in §3.23–3.24, identity in §3.21–3.22.
 
 | Param | Type | Default |
 |---|---|---|
@@ -461,6 +485,172 @@ URL, Kleio version, home directory and health of the attached Kleio server
 (no token). For diagnosing failed updates. Library calls:
 `kserver.get_version_info()`, `kserver.get_url()`, `kserver.get_kleio_home()`.
 
+### E. Guide
+
+#### 3.20 `timelink_guide`
+
+One topic of the agent guide, as markdown — the reference an agent should
+read before designing a search. The same text reaches agents three ways:
+the `overview` topic is the server's `instructions` (sent at connect),
+every topic is a tool call away, and every topic is a static resource at
+`timelink://guide/<topic>`.
+
+| Param | Type | Default | Notes |
+|---|---|---|---|
+| `topic` | string | `overview` | `overview`, `structure`, `linking`, `strategies` (`schema` = `structure`) |
+
+Library calls: `timelink.mcp.guide.load_topic(topic)` reads the packaged
+file (`timelink/mcp/data/<file>.md`; the registry is `guide.TOPICS`).
+
+Returns: the topic text. An unknown topic raises, listing the topics.
+
+Topics: `overview` — what the data means, the workflows, the topic index
+(kept short: it sits in every session); `structure` — the conceptual
+model, tables, views, conventions, recipes (`db-structure.md`); `linking`
+— occurrences vs real entities, identity relations, links, statuses,
+users, pitfalls (`linking.md`); `strategies` — the canonical query
+playbooks and what the Python package offers beyond the tools
+(`strategies.md`). Edit the files in `timelink/mcp/data/`; they ship
+through the `mcp/data/*` package-data glob.
+
+### F. Identity
+
+#### 3.21 `find_real_entities`
+
+List the real entities of a database — the people behind occurrences, as
+resolved by entity resolution — with the user asserting them, the status
+and the number of linked occurrences. Real entities belong to users
+(`rentities.user`): without `user`, the list mixes every user's
+identifications.
+
+| Param | Type | Default | Notes |
+|---|---|---|---|
+| `database` | string | required | |
+| `user` | string | none | real entities asserted by this user |
+| `status` | string | none | status name, case-insensitive (`SOURCE`, `MANUAL`, `AUTOMATIC`, `UNLINKED`, `INVALID`, `MHK`, `N`) |
+| `description_like` | string | none | LIKE on the description |
+| `min_occurrences` | int | none | `0` includes real entities without links |
+| `row_limit` | int | 30 | |
+
+Library calls: SQLAlchemy over `REntity` outer-joined to a grouped count
+of `Link` (`timelink.mcp.tools.identity.find_real_entities`), paged in
+SQL. No view covers these tables and `service.list_rentities` loads every
+link, so neither is used.
+
+Returns: `{rows: [{rid, user, status, description, n_occurrences}],
+row_count, truncated, next_offset?}`; an empty result carries a `note`
+listing the existing users and statuses.
+
+#### 3.22 `entity_identity`
+
+Who an entity is, for up to 20 ids, accepting occurrence ids and real
+entity ids (rids) in one call. For an occurrence: the real entities it
+belongs to (one per user, with `status`, `rule`, `source`, `aregister`)
+and its `identification` relations read from the `relations` table —
+including those whose destination is missing from the database, which
+created no link (`destination_exists: false`). For a rid: the real entity
+and its occurrences with name, class, group and source.
+
+| Param | Type | Default | Notes |
+|---|---|---|---|
+| `database` | string | required | |
+| `ids` | [string] | required | 1 to 20 |
+| `user` | string | none | for occurrences, only this user's identifications |
+
+Library calls: `session.get(REntity, id)` decides the kind; `Link`,
+`REntity`, `Entity` and the `named_entities` view are joined directly
+(`timelink.mcp.tools.identity.entity_identity`).
+
+Returns: `{database, results: [...]}`, one item per id: `kind =
+"real_entity"` (`id, user, status, description, obs, entity_class, inside,
+n_occurrences, occurrences: [{entity, user, status, rule, source,
+aregister, the_source, groupname, name, occurrence_exists}]`), `kind =
+"occurrence"` (`id, name, entity_class, groupname, inside, the_source,
+real_entities: [...], identification_relations: [{relation_id, origin,
+destination, the_value, the_date, obs, direction, destination_exists}]`),
+or `{id, error}`.
+
+### G. Participation in acts
+
+`function-in-act` relations (entity → act, value = the role) are
+meta-relations: §3.11–3.12 do not return them, so they get two tools.
+Both read `entities`, `relations` and `acts` directly rather than the
+`nfunctions` view: they then depend on no view's idea of which classes
+are "named", and carry what the view lacks (the act's archival reference
+and source, the participant's source). Any class can take part in an act
+(in a research database: persons, geoentities, a project-specific
+`topico`), and an act can be a project-specific subclass of `act`
+(`carta`, `adenda`, `event`).
+
+#### 3.23 `entity_acts`
+
+The acts an entity takes part in, each with its role, in date order —
+"list acts for entity X".
+
+| Param | Type | Default |
+|---|---|---|
+| `database` | string | required |
+| `id` | string | required — any class that appears in acts |
+| `row_limit` | int | 50 |
+
+Library calls: `relations` (`the_type = 'function-in-act'`, `origin =
+id`) joined to `entities` and `acts` on `destination`
+(`timelink.mcp.tools.participation.entity_acts`), paged in SQL.
+
+Returns: `{database, entity: {id, entity_class, groupname, name}, rows:
+[{relation_id, role, relation_date, act_id, act_type, act_date, act_loc,
+act_ref, act_class, act_groupname, act_source}], row_count, truncated,
+next_offset?}`. An empty result carries a `note`: entity not found; the
+entity takes part in no act; or the id is an act itself (use §3.24).
+
+#### 3.24 `act_participants`
+
+The entities taking part in an act, each with its role, in the order of
+the source — "list entities in act A".
+
+| Param | Type | Default | Notes |
+|---|---|---|---|
+| `database` | string | required | |
+| `id` | string | required | the act (`act` or a subclass) |
+| `role` | string | none | LIKE filter on the role (`pai`, `geo%`) |
+| `row_limit` | int | 50 | |
+
+Library calls: `relations` (`the_type = 'function-in-act'`,
+`destination = id`) joined to `entities` and left to `named_entities`
+for the name (`timelink.mcp.tools.participation.act_participants`).
+
+Returns: `{database, act: {id, entity_class, groupname, name, the_type,
+the_date, loc, ref, obs}, rows: [{relation_id, role, relation_date,
+entity, entity_class, groupname, name, the_line, the_order, the_source}],
+row_count, truncated, next_offset?}`. An empty result carries a `note`:
+not found; the id is not an act (use §3.23); no participant has that
+role; the act has no participant.
+
+### H. Provenance
+
+#### 3.25 `entity_source`
+
+Where each entity comes from — "get source of entity X".
+
+| Param | Type | Default | Notes |
+|---|---|---|---|
+| `database` | string | required | |
+| `ids` | [string] | required | 1 to 20 |
+
+Library calls: `entities` left-joined to `named_entities`, then for the
+source `entities` left-joined to `sources`, following `inside` up to ten
+levels (`timelink.mcp.tools.provenance.entity_source`).
+
+Returns: `{database, results: [...]}`, one item per id: `{id, error}` or
+`{id, entity_class, groupname, name, inside, the_source, the_level,
+the_order, the_line, source, source_path, note?}`. `source` is the direct
+source — `{id, entity_class, the_type, the_date, loc, ref, kleiofile,
+replaces, obs, inside}` — and `source_path` the direct source followed by
+its parents. `obs` is cut at 600 characters (`obs_truncated: true`): a
+source's obs is often a bibliography. Entities not extracted from a
+source (real entities, class definitions, authority registers) have
+`source: null` and a `note`.
+
 ## 4. Example agent workflows
 
 These mirror the tutorial notebook and should work end-to-end with the set
@@ -486,6 +676,21 @@ above:
    poll `get_import_status`) → `import_from_sources` →
    `get_import_status` (after); `get_translation_report` /
    `get_import_report` on any file with errors or warnings.
+5. **"Who is this occurrence, and who said so?"**
+   `entity_identity(ids=[...])` → the real entities it belongs to, per
+   user, with status and rule; `find_real_entities(user=...)` for one
+   user's identifications; `db_info` → `identity` for how much of the
+   database is identified at all. The `linking` guide topic explains
+   statuses and users.
+6. **"Who took part in act X, and in which acts does this person appear?"**
+   `act_participants(id=act_id)` for the entities in the act with their
+   roles; `entity_acts(id=person_id)` for the acts of a person with its
+   roles; `entity_details(ids=[act_id])` for the whole act as
+   transcribed. The relation tools do not return `function-in-act`; their
+   `note` says so when a search comes back empty.
+7. **"Where does this fact come from?"** `entity_source(ids=[...])` — the
+   source with its archival reference and Kleio file, the line in the
+   transcription, and the nesting path of the source.
 
 ## 5. Deliberately out of scope (first cut)
 
@@ -496,7 +701,8 @@ above:
   per the validation decision below; add it if the curated tools prove
   insufficient for real agent questions.
 * Write operations other than the import pipeline (creating entities,
-  acts, deduplication/`same_as` merges).
+  acts, deduplication/`same_as` merges). Identity is read-only here:
+  `find_real_entities` and `entity_identity` never write.
 * Kleio server lifecycle management (start/stop containers) — the server
   attaches/starts silently; `kleio_server_info` reports state.
 * MHK legacy mode (`import_from_xml` with `mode="MHK"`).
@@ -517,7 +723,7 @@ decisions.
 4. **Update pipeline: split, so the agent orchestrates.** The single
    blocking `update_from_sources` call is replaced by
    `translate_sources` → `wait_for_translations` → `import_from_sources`
-   (§3.12–3.14), each bounded and inspectable, with `get_import_status`
+   (§3.14–3.16), each bounded and inspectable, with `get_import_status`
    as the polling view. The one-shot library method remains available to
    the wrapper internally but is not exposed as a tool.
 5. **Default `db_type`: sqlite.** Confirms the env default in §1; Postgres
@@ -552,7 +758,7 @@ decisions.
    and `database` parameters take `project/name` or a path when a bare
    name is ambiguous. `TIMELINK_MCP_KLEIO_HOME` is gone — a locally
    started Kleio server uses the home; a remote one is attached via
-   URL/TOKEN. The source-update tools (§3.12–3.15) follow the same
+   URL/TOKEN. The source-update tools (§3.14–3.17) follow the same
    principle: their `path` defaults to the database's own project
    sources rather than the whole Kleio server — a whole-server default
    in a multi-project home requests translations for other projects'
@@ -580,8 +786,29 @@ decisions.
    legacy and marker-based layouts instead of trusting every directory
    under `projects/`. The MCP layer delegates and adds the database
    attachment (`list_projects` output).
+9. **Knowledge travels with the server (2026-12-01).** Agents pointed at
+   the server received only the tool catalogue: the conceptual model sat
+   behind a resource *template* that nothing pushed them to read, and
+   each agent designed its own search strategy. The reference now lives
+   once, in `timelink/mcp/data/*.md`, and is delivered three ways so that
+   no client habit can hide it: the `overview` topic is the server
+   `instructions`; every topic is a `timelink_guide` call away (§3.20);
+   every topic is a static resource. Rules that agents kept breaking are
+   enforced by the results themselves — an empty page says what was
+   checked (§2) and `db_info` reports how much of a database is
+   identified. Identity became readable (§3.21–3.22) and stays
+   read-only: links belong to users and the server has no user identity,
+   so `same_as` writes remain out of scope (§5).
+10. **Meta-relations get direct tools (2026-12-02).** `function-in-act`
+   and `identification` are unlike the relations between named entities
+   and deserve direct questions rather than a wider relation search: the
+   acts of an entity and the entities in an act (§3.23–3.24), the real
+   entity of an occurrence and the occurrences of a real entity (§3.22),
+   the source of an entity (§3.25). Calibrating on real databases also
+   corrected the date rule of §2: qualifiers and ranges are about four
+   dates in ten in one database and escape `dates_in`.
 
-## 7. Implementation status (2026-10-03)
+## 7. Implementation status (2026-12-02)
 
 Implemented as the `timelink.mcp` subpackage (nested like `timelink.app`
 rather than a top-level `mcp_server/`, so it ships with the timelink
@@ -593,19 +820,25 @@ wheel and does not pollute the top-level namespace):
    `list_projects` delegate to `timelink/api/projects.py`, the
    package-level structural discovery of §3.1), `kleio.py` (lazy
    Kleio-server start/attach + translation bookkeeping), `paging.py`
-   (row limits/paging), `tools/` (one module per group, plain testable
-   functions + `register(mcp)`). Entry points: `timelink-mcp` console
-   script and `python -m timelink.mcp` (stdio). Dependency: extra
-   `timelink[mcp]`.
-2. **AGENTS.md**: `timelink/mcp/AGENTS.md` — tool-selection table,
-   attribute-values-before-search pattern, conceptual model and
-   conventions (from `docs/mcp-db-structure-draft.md` §1/§4), update
-   workflow. The structure reference ships as the packaged resource
-   `timelink/mcp/data/db-structure.md`, served at
-   `timelink://schema/{database}`.
+   (row limits/paging), `guide.py` (topic registry and loader),
+   `hints.py` (notes on empty results), `tools/` (one module per group,
+   plain testable functions + `register(mcp)`). Entry points:
+   `timelink-mcp` console script and `python -m timelink.mcp` (stdio).
+   Dependency: extra `timelink[mcp]`.
+2. **Guide**: `timelink/mcp/data/` — `overview.md` (sent as the server
+   instructions), `db-structure.md`, `linking.md`, `strategies.md`; one
+   copy of each, served by `timelink_guide` (§3.20), as the static
+   resources `timelink://guide/<topic>` and, for compatibility, as
+   `timelink://schema/{database}`. `timelink/mcp/AGENTS.md` points at
+   them instead of repeating them (its copy of the model and conventions
+   had drifted from the packaged one); `docs/mcp-db-structure-draft.md`
+   is a pointer.
 3. **Tests**: `tests/test_140_mcp_server.py` — builds the reference
    database through the session Kleio-server fixture (as `test_040`),
-   configures the MCP context to attach to it, and exercises all 19
-   tools including the split update pipeline; plus Docker-free tests for
-   settings, resource content, tool registration and the project
-   layouts of `list_projects`.
+   configures the MCP context to attach to it, and exercises all 25
+   tools including the split update pipeline, the identity tools against
+   the `mesmo_que`/`xmesmo_que` assertions of the reference sources, the
+   act tools against its baptisms, and the notes on empty results; plus Docker-free tests for settings, the
+   guide, the hints, the identity summary on a fresh database, tool
+   registration, the project registry and the project layouts of
+   `list_projects`.

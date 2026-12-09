@@ -1,10 +1,11 @@
-"""Search-by-attribute tools (§3.5–3.9).
+"""Search-by-attribute tools (§3.5–3.10).
 
 Thin wrappers over ``timelink.pandas``; results are paged record lists
 (see :mod:`timelink.mcp.paging`). Dates are Timelink date strings
 (``yyyy``, ``yyyy-mm`` or ``yyyy-mm-dd``) compared lexically; lists mean
-exact IN-match. Value filters use SQL LIKE semantics (``%`` any string,
-``_`` one char) where documented; ``the_type`` matches are exact.
+exact IN-match. String filters use SQL LIKE semantics (``%`` any string,
+``_`` one char). An empty result carries a ``note`` saying what was
+checked (see :mod:`timelink.mcp.hints`).
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from __future__ import annotations
 from timelink.api.models.entity import Entity
 from timelink.mcp.context import get_context
 from timelink.mcp.errors import tool_errors as _wrapped
+from timelink.mcp.hints import attribute_search_note, ids_note, name_note, type_values_note
 from timelink.mcp.paging import clamp_limit, df_records, empty_page, page_slice
 from timelink.pandas.attribute_values import attribute_types as attribute_types_df
 from timelink.pandas.attribute_values import attribute_values as attribute_values_df
@@ -50,7 +52,10 @@ def attribute_types(
     )
     records = df_records(df)
     if not records:
-        return empty_page()
+        note = None
+        if offset == 0 and groupname is None and dates_between is None:
+            note = "This database has no attribute at all: it is empty or its sources were not imported."
+        return empty_page(note)
     return page_slice(records, offset, limit)
 
 
@@ -95,7 +100,7 @@ def attribute_values(
     )
     records = df_records(df)
     if not records:
-        return empty_page()
+        return empty_page(type_values_note(db, the_type) if offset == 0 else None)
     return page_slice(records, offset, limit)
 
 
@@ -145,7 +150,12 @@ def find_entities_by_attribute(
     )
     records = df_records(df)
     if not records:
-        return empty_page()
+        note = None
+        if offset == 0:
+            note = attribute_search_note(
+                db, the_type, the_value, entity_type=entity_type, name_like=name_like, dates_in=dates_in
+            )
+        return empty_page(note)
     return page_slice(records, offset, limit)
 
 
@@ -176,7 +186,7 @@ def find_persons_by_name(
         df = None
     records = df_records(df)
     if not records:
-        return empty_page()
+        return empty_page(name_note(name, similar) if offset == 0 else None)
     return page_slice(records, offset, limit)
 
 
@@ -216,7 +226,13 @@ def entity_attributes(
     )
     records = df_records(df)
     if not records:
-        return empty_page()
+        note = None
+        if offset == 0:
+            note = ids_note(db, ids, "attributes") or (
+                "These entities exist but have no attribute matching the filters "
+                "(include_attributes / exclude_attributes use SQL LIKE wildcards)."
+            )
+        return empty_page(note)
     return page_slice(records, offset, limit)
 
 
@@ -284,7 +300,8 @@ def register(mcp) -> None:
             "of a type (naturalidade, grau, jesuita-entrada...) before "
             "searching with find_entities_by_attribute; the_type matches "
             "exactly (use attribute_types to discover types). "
-            "Dates are Timelink strings (yyyy, yyyymm or yyyymmdd)."
+            "Dates are Timelink strings (yyyy, yyyymm or yyyymmdd). An empty "
+            "result carries a note naming the closest existing types."
         ),
     )(_wrapped(attribute_values))
     mcp.tool(
@@ -294,7 +311,9 @@ def register(mcp) -> None:
             "name filters, optionally enriched with further attributes "
             "(more_attributes). String filters use SQL LIKE wildcards (% and _); "
             "lists mean exact IN-match. Run attribute_values first to check the "
-            "vocabulary. Returns paged rows keyed by entity id."
+            "vocabulary. Returns paged rows keyed by entity id; rows are source "
+            "occurrences, not resolved people. An empty result carries a note "
+            "saying whether the type, the value or another filter found nothing."
         ),
     )(_wrapped(find_entities_by_attribute))
     mcp.tool(
@@ -302,7 +321,10 @@ def register(mcp) -> None:
         description=(
             "Persons whose name matches a pattern (% wildcards allowed), or a "
             "fuzzy match with similar=true (strips de/da/dos/... particles and "
-            "inserts % between name components). Returns id, name, sex, obs."
+            "inserts % between name components). Returns id, name, sex, obs — one "
+            "row per source occurrence, so the same person can appear several "
+            "times (entity_identity gives the real entity). An empty result "
+            "carries a note with what to try next."
         ),
     )(_wrapped(find_persons_by_name))
     mcp.tool(

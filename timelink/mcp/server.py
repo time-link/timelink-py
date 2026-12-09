@@ -1,8 +1,6 @@
-"""FastMCP server assembly: 19 tools in four groups plus the schema resource."""
+"""FastMCP server assembly: 25 tools in eight groups plus the guide resources."""
 
 from __future__ import annotations
-
-from importlib import resources
 
 try:  # mcp 2.x renamed FastMCP to MCPServer; the used API is identical
     from mcp.server.mcpserver import MCPServer as FastMCP
@@ -10,35 +8,29 @@ except ImportError:  # mcp 1.x
     from mcp.server.fastmcp import FastMCP
 
 from timelink.mcp.context import get_context
+from timelink.mcp.guide import SCHEMA_TOPIC, TOPICS, load_topic
 from timelink.mcp.tools import ALL_MODULES
 
-INSTRUCTIONS = """\
-Timelink: person-related information from historical sources.
-
-Workflows:
-1. Discover: list_projects (what exists, including database-less
-   projects) -> list_databases -> db_info -> db_schema.
-2. Search: attribute_types (which types exist) -> attribute_values
-   (check the vocabulary) ->
-   find_entities_by_attribute (LIKE wildcards % and _; lists are exact
-   IN-match) -> entity_attributes / entity_details on interesting ids;
-   find_persons_by_name for name searches; find_relations /
-   entity_relations for the relation space.
-3. Update: get_import_status -> translate_sources -> wait_for_translations
-   (re-invoke while still_pending) -> import_from_sources ->
-   get_import_status; get_translation_report / get_import_report for
-   files with errors or warnings.
-
-Dates are Timelink strings (yyyy, yyyymm or yyyymmdd) compared lexically.
-Tabular tools page with row_limit/offset and return next_offset when more
-rows exist. The database structure reference is the
-timelink://schema/{database} resource.
-"""
+#: What every client receives at connect time: the overview topic of the
+#: guide (``timelink/mcp/data/overview.md``), so the rules that matter
+#: before the first call never depend on a resource being read.
+INSTRUCTIONS = load_topic("overview")
 
 
 def load_db_structure() -> str:
-    """The packaged database-structure reference (docs/mcp-db-structure-draft.md)."""
-    return (resources.files("timelink.mcp") / "data" / "db-structure.md").read_text()
+    """The packaged database-structure reference (the ``structure`` guide topic)."""
+    return load_topic(SCHEMA_TOPIC)
+
+
+def _topic_reader(topic: str):
+    """A zero-argument function returning one topic: a static resource."""
+
+    def read() -> str:
+        return load_topic(topic)
+
+    read.__name__ = f"read_{topic}_topic"
+    read.__doc__ = TOPICS[topic].summary
+    return read
 
 
 def create_server() -> FastMCP:
@@ -48,14 +40,19 @@ def create_server() -> FastMCP:
     for module in ALL_MODULES:
         module.register(mcp)
 
+    # One static resource per guide topic, so a client that lists resources
+    # shows the guide without a template to expand.
+    for topic, spec in TOPICS.items():
+        mcp.resource(
+            f"timelink://guide/{topic}",
+            name=f"timelink-guide-{topic}",
+            description=spec.summary,
+        )(_topic_reader(topic))
+
     @mcp.resource(
         "timelink://schema/{database}",
         name="timelink-database-structure",
-        description=(
-            "Conceptual model of a Timelink database: entities, attributes, "
-            "relations, provenance; table/view catalogue; date, id and "
-            "wildcard conventions; query recipes."
-        ),
+        description=TOPICS[SCHEMA_TOPIC].summary,
     )
     def db_structure(database: str) -> str:  # pylint: disable=unused-argument
         return load_db_structure()
