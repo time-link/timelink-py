@@ -114,13 +114,38 @@ class TimelinkWebApp:
         self.job_scheduler_init_setup()
 
     def create_template_project(self):
-        """Create initial project for when there is no login and attach admin/guest users to it."""
+        """Create initial project for when there is no login and attach admin/guest users to it.
+
+        Two home layouts are supported:
+            * home with ``projects/``: the template project points at the
+              home's ``database/sqlite`` directory (per-project databases
+              are opened when a user switches project).
+            * "home-is-project" layout (e.g. dehergne-repertoire): the
+              timelink home itself holds ``database/sqlite`` with the
+              project's own database — the template project points at
+              that database file (preferring one named after the home),
+              so the home's real data is served without a projects/ tree.
+        """
+
+        home = Path(self.timelink_home).expanduser()
+        database_url = self.sqlite_dir
+        template_name = "Demo project"
+        template_description = "Template project used for demo purposes"
+        if not (home / "projects").is_dir():
+            sqlite_dir = home / "database" / "sqlite"
+            candidates = sorted(sqlite_dir.glob("*.sqlite")) if sqlite_dir.is_dir() else []
+            if candidates:
+                home_named = sqlite_dir / f"{home.name}.sqlite"
+                chosen = home_named if home_named.exists() else candidates[0]
+                database_url = str(chosen)
+                template_name = home.name[:30]
+                template_description = f"Project database of the {home.name} home"
 
         with self.users_db.session() as session:
             demo_project = Project(
-                name="Demo project",
-                description="Template project used for demo purposes",
-                databaseURL=self.sqlite_dir,
+                name=template_name,
+                description=template_description,
+                databaseURL=database_url,
                 kleioServerURL=self.kleio_server.url,
                 solr_core_name=(self.solr_manager.solr_core_name
                                 if self.solr_manager is not None else None)
@@ -131,10 +156,10 @@ class TimelinkWebApp:
                 admin_user = self.users_db.get_user_by_nickname("admin", session)
                 guest_user = self.users_db.get_user_by_nickname("guest", session)
                 self.users_db.set_user_project_access(
-                    user_id=admin_user.id, project_id=1, access_level="admin", session=session
+                    user_id=admin_user.id, project_id=demo_project.id, access_level="admin", session=session
                 )  # admin user
                 self.users_db.set_user_project_access(
-                    user_id=guest_user.id, project_id=1, access_level="viewer", session=session
+                    user_id=guest_user.id, project_id=demo_project.id, access_level="viewer", session=session
                 )  # guest user
                 session.commit()
 
