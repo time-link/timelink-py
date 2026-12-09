@@ -11,7 +11,7 @@ class ExplorePage:
         self.database = timelink_app.database
         self.kserver = timelink_app.kleio_server
 
-        @ui.page('/explore')
+        @ui.page('/explore', response_timeout=60)
         def register():
             self.explore_page()
 

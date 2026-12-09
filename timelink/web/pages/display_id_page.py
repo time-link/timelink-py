@@ -32,7 +32,7 @@ class DisplayIDPage:
                                    "profissional", "sociabilidade", "identification"]
 
     def register(self):
-        @ui.page('/id/{item_id}')
+        @ui.page('/id/{item_id}', response_timeout=60)
         async def display_id_page(item_id: str):
             """Display an entity with a specific ID."""
 
@@ -87,7 +87,7 @@ class DisplayIDPage:
                     ui.label('Could not load details for selected entity.').classes('text-red-500 font-semibold mt-4')
                     print(f"Could not load details for selected entity: {e}")
 
-        @ui.page('/idlist')
+        @ui.page('/idlist', response_timeout=60)
         async def idlist_preview_page():
             """IDList preview: batch-link the saved occurrence ids
             (MHK rentity_preview.vm equivalent)."""

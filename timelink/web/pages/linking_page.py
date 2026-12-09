@@ -18,7 +18,7 @@ class Linking:
         self.database = timelink_app.database
         self.kserver = timelink_app.kleio_server
 
-        @ui.page('/linking')
+        @ui.page('/linking', response_timeout=60)
         async def register():
             await self.linking_page()
 

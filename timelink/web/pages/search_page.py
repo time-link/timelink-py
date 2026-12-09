@@ -13,11 +13,11 @@ class Search:
         self.database = timelink_app.database
         self.kserver = timelink_app.kleio_server
 
-        @ui.page('/search')
+        @ui.page('/search', response_timeout=60)
         async def register():
             await self.search_page()
 
-        @ui.page('/advanced_search')
+        @ui.page('/advanced_search', response_timeout=60)
         async def register_advanced():
             await self.advanced_search()
 

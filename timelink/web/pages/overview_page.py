@@ -12,7 +12,7 @@ class Overview:
         self.database = timelink_app.database
         self.kserver = timelink_app.kleio_server
 
-        @ui.page('/overview')
+        @ui.page('/overview', response_timeout=60)
         async def register():
             await self.overview_page()
 

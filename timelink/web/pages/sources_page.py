@@ -44,11 +44,11 @@ class Sources:
             minutes=5
         )
 
-        @ui.page('/sources')
+        @ui.page('/sources', response_timeout=60)
         async def register():
             await self.sources_page()
 
-        @ui.page('/sources/{subpath:path}')
+        @ui.page('/sources/{subpath:path}', response_timeout=60)
         async def register_subpath(subpath: str):
             await self.sources_page(subpath)
 

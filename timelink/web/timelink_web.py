@@ -179,8 +179,4 @@ if __name__ in {'__main__', '__mp_main__'}:
         storage_secret = secrets.token_urlsafe(32)
         print("WARNING: TIMELINK_STORAGE_SECRET not set; using an ephemeral "
               "secret — user storage will not survive restarts.")
-    # Real-sized project databases make some page builds take longer
-    # than the 3s default (e.g. search results); allow up to a minute.
-    response_timeout = float(os.environ.get("TIMELINK_RESPONSE_TIMEOUT", "60"))
-    ui.run(title='Timelink Web Interface', port=int(port), storage_secret=storage_secret,
-           response_timeout=response_timeout)
+    ui.run(title='Timelink Web Interface', port=int(port), storage_secret=storage_secret)

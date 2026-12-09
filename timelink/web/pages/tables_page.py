@@ -23,7 +23,7 @@ class TablesPage:
         self.show_desc = False
 
     def register(self):
-        @ui.page('/tables/persons')
+        @ui.page('/tables/persons', response_timeout=60)
         async def display_persons_page(value: str, type: str = None):
             with navbar.header():
                 if type:
@@ -33,50 +33,50 @@ class TablesPage:
                     ui.page_title(f"Search for {value}")
                     self._display_names(value)
 
-        @ui.page('/tables/relations')
+        @ui.page('/tables/relations', response_timeout=60)
         async def display_relations_page(type: str, value: str | None = None, id: str | None = None, is_from: bool | None = True):
             with navbar.header():
                 ui.page_title(f"Relations of Type {type.title()}")
                 self._display_relations_view(type, value, id, is_from)
 
-        @ui.page('/tables/functions')
+        @ui.page('/tables/functions', response_timeout=60)
         async def display_functions_page(type: str):
             with navbar.header():
                 ui.page_title(f"Functions of Type {type.title()}")
                 self._display_functions_view(type)
 
-        @ui.page('/tables/attributes')
+        @ui.page('/tables/attributes', response_timeout=60)
         async def display_attr_page(attr_type: str, attr_value: str | None = None):
             with navbar.header():
                 ui.page_title(f"Attributes of Type {attr_type.title()}")
                 self._display_entity_with_attributes(attr_type, attr_value)
 
-        @ui.page('/tables/geoentities')
+        @ui.page('/tables/geoentities', response_timeout=60)
         async def display_geo_page(name: str):
             with navbar.header():
                 ui.page_title("Geoentity Table")
                 self._display_geoentities(name)
 
-        @ui.page('/tables/acts')
+        @ui.page('/tables/acts', response_timeout=60)
         async def display_act_page(name: str):
             with navbar.header():
                 ui.page_title("Acts Table")
                 self._display_acts(name)
 
-        @ui.page('/all_tables/{table_name}')
+        @ui.page('/all_tables/{table_name}', response_timeout=60)
         async def display_tables_page(table_name: str, display_type: str, value: str):
             with navbar.header():
                 ui.page_title(f"{table_name.title()} Display")
                 self._display_tables(table_name, display_type, value)
 
-        @ui.page('/search_tables')
+        @ui.page('/search_tables', response_timeout=60)
         async def search_database_page(keywords: str, tables: str):
             with navbar.header():
                 ui.page_title("Search Results")
                 keyword_list = keywords.split("_")
                 await self._search_database(keyword_list, tables)
 
-        @ui.page('/search_names')
+        @ui.page('/search_names', response_timeout=60)
         async def search_database_page_names(names: str, from_: str = None, to_: str = None, exact: str = "0"):
             with navbar.header():
                 ui.page_title("Name Search Results")
@@ -87,7 +87,7 @@ class TablesPage:
 
                 await self._name_search_database(names_to_query, from_, to_, exact_match)
 
-        @ui.page('/search_tables_sql')
+        @ui.page('/search_tables_sql', response_timeout=60)
         async def search_database_sql_page():
             with navbar.header():
                 ui.page_title("SQL Search Results")
@@ -111,7 +111,7 @@ class TablesPage:
                         'Could not load SQL query results - did you try to directly access this link through the browser?'
                     ).classes('text-xl text-red-500 font-semibold ml-1')
 
-        @ui.page('/freeform_search')
+        @ui.page('/freeform_search', response_timeout=60)
         async def freeform_search_page(query: str):
             with navbar.header():
                 ui.page_title("Freeform Search Results")
