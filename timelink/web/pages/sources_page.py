@@ -57,12 +57,76 @@ class Sources:
 
         self.refresh_imported_files()
 
+    def _make_file_entry(self, rel_path: str):
+        """Neutral entry for a kleio file the kleio server has no state for.
+
+        Carries the same fields the pages read from kleio-server KleioFile
+        objects (path relative to the kleio home, status, counts, dates).
+        """
+        return SimpleNamespace(
+            path=rel_path,
+            name=Path(rel_path).name,
+            structure=None,
+            translator=None,
+            status=SimpleNamespace(name="N"),
+            errors=None,
+            warnings=None,
+            import_status=SimpleNamespace(name="U"),
+            import_errors=None,
+            import_warning_rpt=None,
+            modified_string="",
+            qtime=None,
+        )
+
     def refresh_imported_files(self):
-        """Method to refresh import files. Runs once on start and when there are changes to the database."""
+        """Refresh the kleio file inventory with statuses.
+
+        Three sources are merged:
+            * the full file inventory from the kleio server
+              (``sources_get`` — every ``.cli`` in the sources tree,
+              available even before any translation ran);
+            * the kleio server translation statuses (``translations_get``
+              — only files the server has processed);
+            * the database import records (``get_import_status``).
+        Files with no server state get neutral entries, so the page
+        renders for any home (fresh servers list nothing on
+        ``translations_get``, which used to KeyError the grid).
+        """
 
         self.imported_files_dict.clear()
-        for f in self.database.get_import_status(match_path=True):
-            self.imported_files_dict[str((Path(self.kserver.kleio_home) / f.path).resolve())] = f
+        kleio_home = Path(self.kserver.kleio_home)
+
+        # 1. full inventory of kleio files
+        inventory: dict[str, str] = {}
+        try:
+            for rel in self.kserver.get_sources(path="sources", recurse="yes"):
+                rel = str(rel)
+                if rel.endswith(".cli"):
+                    inventory[str((kleio_home / rel).resolve())] = rel
+        except Exception as e:
+            print(f"Could not list sources from kleio server: {e}")
+
+        # 2. translation statuses from the kleio server (may be empty)
+        try:
+            kfiles = self.kserver.get_translations(path="sources", recurse="yes")
+        except Exception as e:
+            print(f"Could not get translation statuses: {e}")
+            kfiles = []
+
+        # 3. database import records merged into the kleio files
+        try:
+            merged = self.database.get_import_status(kleio_files=kfiles, match_path=True)
+        except Exception as e:
+            print(f"Could not get import status: {e}")
+            merged = []
+
+        for f in merged:
+            self.imported_files_dict[str((kleio_home / f.path).resolve())] = f
+
+        # files the server/DB know nothing about get neutral entries
+        for full, rel in inventory.items():
+            if full not in self.imported_files_dict:
+                self.imported_files_dict[full] = self._make_file_entry(rel)
 
         self.problem_files = [
             name for name, f in self.imported_files_dict.items()
@@ -572,46 +636,67 @@ class Sources:
         paths.sort(key=lambda p: not p.is_dir())
 
         # Display grid according to if files are present or just folders.
-        grid_select.options['rowData'] = [
-            {
-                'folder_name': f'📁 <strong>{str(p.relative_to(self.upper_limit))}</strong>' if p.is_dir() else '',
+        # Every row must tolerate a file missing from the status dict
+        # (e.g. created between the inventory refresh and the render).
+        def file_entry(p: Path):
+            entry = self.imported_files_dict.get(str(p))
+            if entry is None:
+                rel = str(p.relative_to(self.upper_limit))
+                entry = self._make_file_entry(f"sources/{rel}")
+                self.imported_files_dict[str(p)] = entry
+            return entry
+
+        def row_for(p: Path, idx: int):
+            if p.is_dir():
+                return {
+                    'folder_name': f'📁 <strong>{str(p.relative_to(self.upper_limit))}</strong>',
+                    'translate_checkbox': translate_boxes,
+                    'icon_status': '',
+                    'file_name': '',
+                    'file_name_no_html': '',
+                    'date': '',
+                    't_report': '',
+                    'import_checkbox': import_boxes,
+                    'i_report': '',
+                    'path': str(p),
+                    'row_id': idx,
+                }
+            f = file_entry(p)
+            status_name = getattr(f.status, 'name', 'N')
+            import_status_name = getattr(f.import_status, 'name', 'U')
+            return {
+                'folder_name': '',
                 'translate_checkbox': translate_boxes,
-                'icon_status' : f'📄 [{self.imported_files_dict[str(p)].status.name}]' if not p.is_dir() else '',
-                'file_name': (
-                    f'<strong>{self.imported_files_dict[str(p)].name}</strong>' if not p.is_dir() and p.suffix == ".cli"
-                    else ''
-                ),
-                'file_name_no_html': p.name if not p.is_dir() and p.suffix == ".cli" else '',
-                'date': self.imported_files_dict[str(p)].modified_string if not p.is_dir() else '',
+                'icon_status': f'📄 [{status_name}]',
+                'file_name': f'<strong>{f.name}</strong>' if p.suffix == ".cli" else '',
+                'file_name_no_html': p.name if p.suffix == ".cli" else '',
+                'date': f.modified_string,
                 't_report': (
                     "Currently Translating"
-                    if self.imported_files_dict[str(p)].status.name == "P"
+                    if status_name == "P"
                     else "Queued for Translation"
-                    if self.imported_files_dict[str(p)].status.name == "Q"
+                    if status_name == "Q"
                     else (
-                        f'{self.imported_files_dict[str(p)].errors or 0} Errors, '
-                        f'{self.imported_files_dict[str(p)].warnings or 0} Warnings'
-                        if (
-                            self.imported_files_dict[str(p)].errors is not None or
-                            self.imported_files_dict[str(p)].warnings is not None
-                        )
+                        f'{f.errors or 0} Errors, '
+                        f'{f.warnings or 0} Warnings'
+                        if (f.errors is not None or f.warnings is not None)
                         else "File Not Translated Yet"
                     )
-                ) if not p.is_dir() else '',
+                ),
                 'import_checkbox': import_boxes,
                 'i_report': (
                     "Currently Translating"
-                    if self.imported_files_dict[str(p)].status.name == "P"
-                    else "QUEUED FOR IMPORT" if self.imported_files_dict[str(p)].import_warning_rpt == "QT"
-                    else f'{self.imported_files_dict[str(p)].import_errors or 0} ERRORS'
-                    if self.imported_files_dict[str(p)].import_status.name not in ("N", "U")
+                    if status_name == "P"
+                    else "QUEUED FOR IMPORT" if f.import_warning_rpt == "QT"
+                    else f'{f.import_errors or 0} ERRORS'
+                    if import_status_name not in ("N", "U")
                     else 'Not Imported Yet.'
-                ) if not p.is_dir() else '',
+                ),
                 'path': str(p),
                 'row_id': idx,
             }
-            for idx, p in enumerate(paths)
-        ]
+
+        grid_select.options['rowData'] = [row_for(p, idx) for idx, p in enumerate(paths)]
 
         # Update the sets with rows that are True
         for idx, row in enumerate(grid_select.options['rowData']):
