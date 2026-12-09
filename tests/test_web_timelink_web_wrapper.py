@@ -145,12 +145,21 @@ def test_create_template_project_real_app(monkeypatch):
 
     # Assertions
     fake_users_db.add_project.assert_called_once()
-    fake_users_db.set_user_project_access.assert_any_call(
-        user_id=10, project_id=1, access_level="admin", session=fake_session
-    )
-    fake_users_db.set_user_project_access.assert_any_call(
-        user_id=20, project_id=1, access_level="viewer", session=fake_session
-    )
+    created_project = fake_users_db.add_project.call_args[0][0]
+
+    # access grants must reference the created project's own id
+    # (not a hardcoded project_id=1)
+    grants = fake_users_db.set_user_project_access.call_args_list
+    assert [tuple(sorted(g.kwargs.items())) for g in grants] == [
+        tuple(sorted({
+            "user_id": 10, "project_id": created_project.id,
+            "access_level": "admin", "session": fake_session,
+        }.items())),
+        tuple(sorted({
+            "user_id": 20, "project_id": created_project.id,
+            "access_level": "viewer", "session": fake_session,
+        }.items())),
+    ]
     fake_session.commit.assert_called_once()
 
 
