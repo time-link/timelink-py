@@ -80,7 +80,7 @@ discovered from it.
 ## 3. Proposed tools
 
 Names are unprefixed (the MCP server name `timelink` already namespaces
-them in clients). 19 tools in four groups.
+them in clients). 20 tools in four groups.
 
 ### A. Discovery
 
@@ -115,6 +115,28 @@ single-project-home root (the root itself has the layout); home
 infrastructure such as the multi-project `system` directory is not a
 project, and sqlite files under it are counted in
 `databases_without_project`.
+
+#### 3.1b `scan_mhk_home`
+
+Read-only advisory view of a legacy MHK home: what
+`timelink migrate mhk --dry-run` would do, without touching anything.
+For each project under the home's `sources/` (nested git-submodule
+subprojects included): the identification exports available and the
+link-migration strategy that applies (`exports` | `mariadb` | `none`).
+MHK users are listed with level, database and whether a password is
+set — **password hashes are never returned**. Use it to advise a user
+planning a migration; running the migration is a CLI operation, not a
+tool.
+
+| Param | Type | Default | Notes |
+|---|---|---|---|
+| `mhk_home` | string | installed MHK home | path to the legacy home |
+
+Library calls: `timelink.mhk.migrate.scan_mhk_home(root)`.
+
+Returns: `{mhk_home, projects: [{name, path, inside, ident_exports,
+link_strategy, users, dbnames}], users: [{name, level, dbname,
+sources_base_dir, password_set}], mariadb_available}`.
 
 #### 3.2 `list_databases`
 

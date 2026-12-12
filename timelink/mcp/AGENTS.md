@@ -5,7 +5,7 @@ below apply to **every** Timelink database; per-database specifics
 (vocabularies, class lists, table catalogue, query recipes) are in the
 `timelink://schema/{database}` resource — read it before heavy querying.
 
-The tool set is specified in `docs/mcp-tools-draft.md` (19 tools, four
+The tool set is specified in `docs/mcp-tools-draft.md` (20 tools, four
 groups). Tabular tools take `row_limit`/`offset` and return
 `{rows, row_count, truncated, next_offset}` — page with `next_offset`
 instead of asking for huge pages; the server caps pages at
@@ -16,6 +16,7 @@ instead of asking for huge pages; the server caps pages at
 | You want to… | Tool |
 |---|---|
 | See which projects exist (including ones with no database yet) | `list_projects` |
+| Advise on migrating a legacy MHK home | `scan_mhk_home` (read-only; the migration itself is the `timelink migrate mhk` CLI) |
 | See which databases exist | `list_databases` → `db_info` → `db_schema` |
 | Know which attribute types exist | `attribute_types` — the first step of every attribute search |
 | Know what an attribute type can be | `attribute_values` — **always before** filtering on values |
