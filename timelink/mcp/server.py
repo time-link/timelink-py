@@ -1,4 +1,4 @@
-"""FastMCP server assembly: 19 tools in four groups plus the schema resource."""
+"""FastMCP server assembly: 20 tools in four groups plus the schema resource."""
 
 from __future__ import annotations
 
