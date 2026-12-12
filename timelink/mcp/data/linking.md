@@ -47,11 +47,14 @@ What that produces:
 | Neither occurrence is linked (for this user) | A new real entity with a generated rid (`r` + class initial + six digits, e.g. `rp718526`) and two links |
 | One of them is already linked | The other occurrence is added to that real entity |
 | They belong to two different real entities | The two are merged; the one with the stronger status survives |
-| The target is not in the database | An import error; no real entity and no link. The relation row is kept, with a destination that does not exist |
+| The target is not in the database yet | No real entity and no link for now, and a warning instead of an error: the relation waits for the target and is linked at the end of the import that brings it |
 
 The links get `rule = "same_as('<source file>')"` and `source` = the id
 of the source. When a source is reimported, its links are rebuilt from
-these relations and marked `rule = "same_as('<file>', 'reimported')"`.
+these relations and marked `rule = "same_as('<file>', 'reimported')"`. A
+link made when the target arrived later is marked
+`rule = "same_as('<relation id>', 'deferred')"`. So the import order of
+the sources does not change which occurrences end up together.
 
 ### Authority registers: `identifications$`
 
@@ -117,7 +120,9 @@ literally `user`.
 tells which is which (`kind`). For an occurrence it also lists the
 `identification` relations themselves, read from the `relations` table,
 with `destination_exists`: an assertion whose destination is missing
-created no link, and this is where you see it.
+created no link, and this is where you see it. A `same_as` that waits for
+an occurrence of a source not imported yet has `destination` empty and
+the awaited occurrence in `pending_target`.
 
 For a population, always pass `user`: without it you list every user's
 real entities side by side, and one person may appear several times.
@@ -130,12 +135,16 @@ real entities side by side, and one person may appear several times.
   `n_occurrences = 0`.
 - **Dangling assertions.** An `xsame_as` whose target is in a source
   that was never imported into this database leaves an `identification`
-  relation pointing nowhere. In one database 878 of 892 assertions are
-  like that: the sources exist elsewhere, not here.
-- **Reimport is only partly reversible.** Links rebuilt after a reimport
-  are those covered by a re-executed `same as` relation. Manual links and
-  links from authority registers are not restored. `blinks` keeps the
-  previous rids so that a rebuilt real entity can recover its id.
+  relation waiting for it. In one database 878 of 892 assertions are
+  like that: the sources exist elsewhere, not here. They are linked as
+  soon as those sources are imported.
+- **Reimport keeps the identifications.** When a source is reimported, the
+  links of its occurrences are saved before the old entities are deleted and
+  created again afterwards: those that its `same as` relations declare, and
+  also the links made by hand and those of authority registers, each with
+  its real entity id. A link is lost only when its occurrence left the
+  source, or when the source no longer declares it. `blinks` keeps the
+  previous rids as a second safety net.
 - **Negative assertions exist.** `the_value = 'not-same-as'` is stored as
   a relation only; it creates nothing and is not checked by anything.
 - **Rids are not stable across rebuilds** unless recovered from `blinks`.

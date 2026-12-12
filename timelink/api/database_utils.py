@@ -14,6 +14,10 @@ Functions:
         Determine the import status of the provided Kleio files by comparing them with previously
         imported files in the database. Optionally match files by their path instead of their name.
 
+    last_imported_by_name(imported_files: List) -> dict:
+        Group the rows of imported files by file name, keeping the row of the last
+        completed import of each file.
+
 """
 from __future__ import annotations
 from datetime import timezone
@@ -56,6 +60,34 @@ def get_db_password():
         db_password = random_password()
         os.environ["TIMELINK_DB_PASSWORD"] = db_password
     return db_password
+
+
+def last_imported_by_name(imported_files: List) -> dict:
+    """The imported files by file name
+
+    A file imported through Kleio servers with different kleio_homes has a
+    row per path in the database; the row of its last completed import is
+    the one that tells whether the file needs to be imported again.
+
+    Args:
+        imported_files (List): rows of imported files (KleioImportedFile or KleioImportedFileSchema)
+
+    Returns:
+        dict: file name -> the imported file with the most recent completed import
+    """
+    by_name = {}
+    for imported in imported_files:
+        known = by_name.get(imported.name)
+        if known is None or _completed_after(imported, known):
+            by_name[imported.name] = imported
+    return by_name
+
+
+def _completed_after(imported, known) -> bool:
+    """Whether the import of a file completed after the one of another row of the same file"""
+    if imported.imported is None:
+        return False
+    return known.imported is None or imported.imported > known.imported
 
 
 def get_import_status(
@@ -102,7 +134,7 @@ def get_import_status(
         imported_files_dict = {imported.path: imported for imported in previous_imports}
         valid_files_dict = {file.path: file for file in kleio_files}
     else:
-        imported_files_dict = {imported.name: imported for imported in previous_imports}
+        imported_files_dict = last_imported_by_name(previous_imports)
         valid_files_dict = {file.name: file for file in kleio_files}
         if len(valid_files_dict) != len(kleio_files):
             raise ValueError(

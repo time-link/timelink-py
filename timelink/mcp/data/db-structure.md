@@ -132,9 +132,12 @@ through `links` (`entity_identity`).
 
 `the_value` is `same as` for a positive assertion. Other values (for
 example `not-same-as`) are stored as relations only and never become
-links. A `destination` can be NULL, or name an entity that is not in the
-database, when the target lives in a source that was reimported or was
-never imported.
+links. A `destination` is NULL when the target lives in a source that is
+not imported yet, or was reimported without it: a `same as` relation then
+keeps the awaited occurrence in
+`extra_info` → `destination` → `pending_destination`, and is completed,
+and linked, when the occurrence is imported. Rows left by older imports
+can still name an entity that is not in the database.
 
 ### `acts` — records of events (`class = 'act'`)
 
@@ -264,7 +267,8 @@ view a coding agent would use for the same question.
 * **Identity relations can dangle.** An `identification` relation may
   point to an entity that is not in the database (its source was never
   imported here, or was reimported). Such an assertion created no link.
-  `entity_identity` reports `destination_exists` for each one.
+  `entity_identity` reports `destination_exists` for each one, and
+  `pending_target` for a `same_as` that waits for its occurrence.
 * **The relation tools cover relations between named entities.** Kinship,
   professional and similar relations appear in `find_relations` /
   `entity_relations`; participation in acts does not (§3). For acts use

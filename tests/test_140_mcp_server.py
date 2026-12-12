@@ -503,12 +503,16 @@ def test_entity_identity(mcp_setup):
     assert {occ["entity"] for occ in real["occurrences"]} == {"deh-joao-alberto-ref1", "deh-antonio-de-abreu"}
     assert all(occ["occurrence_exists"] and occ["name"] == "António de Abreu" for occ in real["occurrences"])
 
-    # an assertion whose target was never imported here: no link, said explicitly
+    # an assertion whose target was never imported here: no link, said
+    # explicitly; the relation waits for the target and names it
     dangling = by_id["deh-luis-de-almeida-ref2"]
     assert dangling["real_entities"] == []
     assertion = dangling["identification_relations"][0]
-    assert assertion["destination"] == "deh-belchior-miguel-carneiro-leitao"
+    assert assertion["destination"] is None
     assert assertion["destination_exists"] is False
+    assert assertion["pending_target"] == "deh-belchior-miguel-carneiro-leitao"
+    # an assertion whose target is here has nothing to wait for
+    assert by_id["deh-joao-alberto-ref1"]["identification_relations"][0]["pending_target"] is None
 
     assert by_id["no-such-id"] == {"id": "no-such-id", "error": "entity not found"}
 
@@ -870,10 +874,14 @@ def test_guide_says_what_the_data_means():
     assert "silently misses every qualified one" in structure
     linking = timelink_guide("linking")
     assert "destination_exists" in linking
+    # a same_as waiting for an occurrence of a source not imported yet
+    assert "pending_target" in linking
+    assert "import order" in linking
     strategies = timelink_guide("strategies")
     assert "relation tools do not return them" in strategies
     assert 'act_participants(database, id="b1685.1")' in strategies
     assert "entity_source(database, ids=[...])" in strategies
+    assert "did not complete" in strategies
 
 
 def test_guide_unknown_topic_lists_topics():

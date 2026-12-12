@@ -233,3 +233,31 @@ def _isolated_mcp_project_registry(tmp_path, monkeypatch):
         "resolved_registry",
         lambda self: Path(self.registry).expanduser() if self.registry else isolated,
     )
+
+
+@pytest.fixture
+def empty_db(request):
+    """An empty database for a test that imports generated Kleio translations
+
+    Parametrize it indirectly with ``tests.kleio_import_helpers.test_set``
+    to run the test on SQLite and on PostgreSQL.
+    """
+    from timelink.api.database import TimelinkDatabase
+    from timelink.api.database_postgres import start_postgres_server
+
+    from tests.kleio_import_helpers import db_path, wait_for_postgres_server
+
+    db_type, db_name = request.param
+
+    if db_type == "postgres":
+        # in case this test is the one that starts the server
+        start_postgres_server(db_name)
+        wait_for_postgres_server()
+
+    database = TimelinkDatabase(db_name=db_name, db_type=db_type, db_path=db_path, drop_if_exists=True)
+
+    try:
+        yield database
+    finally:
+        database.session().close()
+        database.drop_db()
