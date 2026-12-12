@@ -26,7 +26,7 @@ from timelink.api.database import (
     get_sqlite_url,
 )
 from timelink.kleio.kleio_server import KleioServer, find_free_port
-from timelink.mhk.utilities import get_mhk_info, is_mhk_installed
+from timelink.mhk.utilities import get_mhk_env, get_mhk_info, is_mhk_installed
 from timelink.api.projects import CREATED_SUBDIRS
 from timelink.api.projects import create_project as scaffold_project
 from timelink.api.projects import upgrade_project
@@ -48,6 +48,8 @@ db_app = typer.Typer()
 app.add_typer(db_app, name="db", help="Database manager")
 create_app = typer.Typer()
 app.add_typer(create_app, name="create", help="Create new project")
+migrate_app = typer.Typer()
+app.add_typer(migrate_app, name="migrate", help="Migrate legacy data to Timelink")
 start_app = typer.Typer()
 app.add_typer(start_app, name="start", help="Initiate new project, or the web interface.")
 
@@ -227,6 +229,125 @@ def create_upgrade(
             typer.echo(f"  {project['path']}/{sub}")
     else:
         typer.echo("Already up to date.")
+
+
+# ================================================
+# Migration commands
+# ================================================
+
+
+@migrate_app.command("mhk")
+def migrate_mhk(
+    from_home: Optional[Path] = typer.Option(None, "--from", help="The MHK home to migrate (default: the installed MHK home)"),  # noqa: B008
+    to_home: Path = typer.Option(Path("~/timelink-home").expanduser(), "--to", help="The target Timelink home"),  # noqa: B008
+    projects: Optional[str] = typer.Option(None, "--projects", help="Comma-separated project names; default all"),  # noqa: B008
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show the migration plan and change nothing"),  # noqa: B008
+    with_extras: bool = typer.Option(False, "--with-extras", help="Also copy notebooks/inferences/extras/etc/mappings"),  # noqa: B008
+    links_from: str = typer.Option("auto", "--links-from", help="Linking migration source: auto|exports|mariadb|none"),  # noqa: B008
+    skip_users: bool = typer.Option(False, "--skip-users", help="Do not migrate users"),  # noqa: B008
+    skip_rebuild: bool = typer.Option(False, "--skip-rebuild", help="Copy files but do not rebuild databases"),  # noqa: B008
+    db_type: str = typer.Option("sqlite", "--db-type", help="sqlite or postgres for the rebuilt databases"),  # noqa: B008
+):
+    """Migrate an MHK home to a Timelink multi-project home.
+
+    For each project under <from>/sources: scaffold it under <to>/projects
+    with the standard layout, copy Kleio sources, structures and
+    identification exports, rebuild the database from the sources
+    (Kleio server, Docker) and import the identification files — which
+    restores the linking information (real entities and links).
+    Users under <from>/users are migrated with their password hashes;
+    MHK passwords keep working and are rehashed on first login.
+
+    Use --dry-run first to review the plan.
+    """
+    from timelink.mhk.migrate import migrate_mhk_home
+
+    if from_home is None:
+        if not is_mhk_installed():
+            typer.echo("Error: no --from given and MHK is not installed on this machine.", err=True)
+            raise typer.Exit(code=1)
+        mhk_env = get_mhk_env() or {}
+        from_home = Path(mhk_env.get("HOST_MHK_HOME") or mhk_env.get("mhk_home_dir"))
+        if from_home is None or not from_home.is_dir():
+            typer.echo("Error: could not determine the installed MHK home; pass --from explicitly.", err=True)
+            raise typer.Exit(code=1)
+    if links_from not in ("auto", "exports", "mariadb", "none"):
+        typer.echo(f"Error: --links-from must be auto|exports|mariadb|none, got {links_from}", err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        report = migrate_mhk_home(
+            from_home,
+            to_home,
+            projects=[p.strip() for p in projects.split(",")] if projects else None,
+            dry_run=dry_run,
+            with_extras=with_extras,
+            links_from=links_from,
+            skip_users=skip_users,
+            skip_rebuild=skip_rebuild,
+            db_type=db_type,
+        )
+    except ValueError as e:
+        typer.echo(f"Error: {e}", err=True)
+        raise typer.Exit(code=1)
+
+    typer.echo(f"MHK home: {report['from_home']}")
+    typer.echo(f"Timelink home: {report['to_home']}")
+    typer.echo("")
+    typer.echo("Projects:")
+    for project in report["projects"]:
+        if "error" in project:
+            typer.echo(f"  {project['name']}: ERROR {project['error']}")
+            continue
+        line = f"  {project['name']}"
+        if dry_run:
+            line += f"  links: {project['link_strategy']}  ident exports: {len(project['ident_exports'])}"
+            if project["users"]:
+                line += f"  users: {','.join(project['users'])}"
+        else:
+            copied = project.get("files_copied", {})
+            line += (
+                f"  sources: {copied.get('sources', 0)}"
+                f"  structures: {copied.get('structures', 0)}"
+                f"  idents: {copied.get('identifications', 0)}"
+            )
+            if "entities" in project:
+                line += (
+                    f"  | entities: {project['entities']}"
+                    f"  rentities: {project['rentities']}"
+                    f"  links: {project['links']}"
+                )
+            if "generated_exports" in project:
+                line += f"  | exports generated: {len(project['generated_exports'])}"
+        typer.echo(line)
+    if report["users"]:
+        typer.echo("")
+        if dry_run:
+            typer.echo(f"Users ({len(report['users'])}):")
+            for user in report["users"]:
+                typer.echo(
+                    f"  {user['name']}: level {user['level'] or '—'}"
+                    f", db {user['dbname'] or '—'}"
+                    f", password {'set' if user['password_hash'] else 'not set'}"
+                )
+        else:
+            typer.echo(f"Users database: {report['users']['database']}")
+            for user in report["users"]["users"]:
+                typer.echo(
+                    f"  {user['name']}: level {user['level']}"
+                    f" -> {'admin' if user['is_admin'] else 'user'}"
+                    f", password {'migrated' if user['password_migrated'] else 'not set'}"
+                    f", projects: {','.join(user['projects']) or '—'}"
+                )
+    if report["errors"]:
+        typer.echo("")
+        typer.echo("Errors:")
+        for error in report["errors"]:
+            typer.echo(f"  {error}")
+        raise typer.Exit(code=1)
+    if dry_run:
+        typer.echo("")
+        typer.echo("Dry run: nothing was changed.")
 
 
 # ================================================
