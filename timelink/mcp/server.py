@@ -1,4 +1,4 @@
-"""FastMCP server assembly: 25 tools in eight groups plus the guide resources."""
+"""FastMCP server assembly: 26 tools in eight groups plus the guide resources."""
 
 from __future__ import annotations
 

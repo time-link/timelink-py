@@ -239,7 +239,9 @@ class TimelinkWebApp:
 
         if self.users_db_type == "sqlite":
             if self.sqlite_dir is None:
-                self.sqlite_dir = os.path.join(self.timelink_home, "database", "sqlite")
+                # per the timelink-home layout: the users+projects database
+                # lives under system/database/sqlite of a multi-project home
+                self.sqlite_dir = os.path.join(self.timelink_home, "system", "database", "sqlite")
             if not os.path.exists(self.sqlite_dir):
                 os.makedirs(self.sqlite_dir)
             self.users_db = UserDatabase(

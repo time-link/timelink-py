@@ -1,4 +1,4 @@
-"""Discovery tools: list_projects, list_databases, db_info, db_schema (§3.1–3.4)."""
+"""Discovery tools: list_projects, list_databases, db_info, db_schema, scan_mhk_home."""
 
 from __future__ import annotations
 
@@ -154,8 +154,68 @@ def db_schema(database: str, model_or_table: str | None = None) -> dict:
     return {"database": database, "target": model_or_table, "columns": described}
 
 
+def scan_mhk_home(mhk_home: str | None = None) -> dict:
+    """Inspect a legacy MHK home and report what a migration would do.
+
+    Read-only advisory view of `timelink migrate mhk --dry-run`: for
+    each project under the home's ``sources/`` (nested git-submodule
+    subprojects included) it reports the identification exports
+    available, the link-migration strategy that applies (exports |
+    mariadb | none) and the MHK users attached to it; users are listed
+    with level, database and whether a password is set — **password
+    hashes are never returned**. Use this to advise a user planning a
+    migration; the migration itself is a CLI operation, not a tool.
+
+    Args:
+        mhk_home: path to the MHK home; None uses the installed MHK
+            home of this machine (``~/.mhk`` pointer).
+
+    Returns:
+        ``{mhk_home, projects: [{name, path, inside, ident_exports,
+        link_strategy, users, dbnames}], users: [{name, level, dbname,
+        sources_base_dir, password_set}], mariadb_available}``.
+    """
+    from pathlib import Path
+
+    from timelink.mhk.migrate import _link_strategy, scan_mhk_home as scan
+    from timelink.mhk.utilities import get_mhk_env, is_mhk_installed
+
+    if mhk_home is None:
+        if not is_mhk_installed():
+            raise ValueError("no mhk_home given and MHK is not installed on this machine")
+        env = get_mhk_env() or {}
+        mhk_home = env.get("HOST_MHK_HOME") or env.get("mhk_home_dir")
+        if not mhk_home:
+            raise ValueError("could not determine the installed MHK home; pass mhk_home explicitly")
+
+    home_path = Path(mhk_home).expanduser()
+    if not home_path.is_dir():
+        raise ValueError(f"mhk_home does not exist: {home_path}")
+
+    result = scan(home_path)
+    for user in result["users"]:
+        # never expose password material through the tool interface
+        user["password_set"] = bool(user.pop("password_hash"))
+    for project in result["projects"]:
+        project["link_strategy"] = _link_strategy(project, "auto", result["mariadb_available"])
+    return result
+
+
 def register(mcp) -> None:
     """Attach this module's tools to the FastMCP server."""
+    mcp.tool(
+        name="scan_mhk_home",
+        description=(
+            "Inspect a legacy MHK home (read-only) and report what a migration "
+            "to a Timelink home would do: the projects under its sources/ "
+            "(with identification exports available and the link-migration "
+            "strategy: exports|mariadb|none) and the MHK users with their "
+            "levels and databases — password hashes are never returned. Use "
+            "it to advise on migration; running the migration is a CLI "
+            "command (timelink migrate mhk), not a tool. Params: mhk_home "
+            "(path; default: the installed MHK home of this machine)."
+        ),
+    )(_wrapped(scan_mhk_home))
     mcp.tool(
         name="list_projects",
         description=(

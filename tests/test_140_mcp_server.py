@@ -25,7 +25,7 @@ from timelink.mcp.tools.attributes import (
     find_entities_by_attribute,
     find_persons_by_name,
 )
-from timelink.mcp.tools.discovery import db_info, db_schema, list_databases, list_projects
+from timelink.mcp.tools.discovery import db_info, db_schema, list_databases, list_projects, scan_mhk_home
 from timelink.mcp.tools.guide import timelink_guide
 from timelink.mcp.tools.identity import entity_identity, find_real_entities
 from timelink.mcp.tools.participation import act_participants, entity_acts
@@ -47,6 +47,7 @@ TEST_SOURCES = "projects/test-project/sources/reference_sources/pandas"
 EXPECTED_TOOLS = {
     "list_projects",
     "list_databases",
+    "scan_mhk_home",
     "db_info",
     "db_schema",
     "attribute_types",
@@ -111,6 +112,42 @@ def mcp_setup(kleio_server, tmp_path_factory):
 
 
 # --------------------------------------------------------------- discovery
+
+
+def test_scan_mhk_home(tmp_path):
+    """The migration-advisory view of a legacy MHK home — read-only,
+    and password hashes never appear in the result."""
+    import json
+
+    from timelink.mhk.passwords import make_mhk_password_hash
+
+    home = tmp_path / "mhk-home"
+    for sub in ("sources/legacy/sources", "sources/legacy/structures", "users/legacy/conf"):
+        (home / sub).mkdir(parents=True)
+    (home / "sources" / "legacy" / "sources" / "a.cli").write_text("kleio$gacto2.str\n", encoding="utf-8")
+    (home / "users" / "legacy" / "conf" / "mhk_user.properties").write_text(
+        "mhk.user.level=3\nmhk.dbname=legacy_db\nmhk.sources.base.dir=sources/legacy\n", encoding="utf-8"
+    )
+    (home / "users" / "legacy" / "conf" / "pwd").write_text(make_mhk_password_hash("legacy", "secret"))
+
+    result = scan_mhk_home(str(home))
+    projects = {p["name"]: p for p in result["projects"]}
+    assert "legacy" in projects
+    # no ident exports and (in tests) no MariaDB: strategy degrades to none
+    assert projects["legacy"]["ident_exports"] == []
+    assert projects["legacy"]["link_strategy"] in ("mariadb", "none")
+    assert projects["legacy"]["users"] == ["legacy"]
+    users = {u["name"]: u for u in result["users"]}
+    assert users["legacy"]["password_set"] is True
+    assert users["legacy"]["level"] == "3"
+    # the security property: no password material crosses the tool boundary
+    assert "sha1:" not in json.dumps(result)
+    assert "password_hash" not in json.dumps(result)
+
+
+def test_scan_mhk_home_requires_a_home():
+    with pytest.raises(ValueError, match="does not exist"):
+        scan_mhk_home("/no/such/mhk-home-anywhere")
 
 
 def test_list_projects(mcp_setup):
@@ -337,6 +374,20 @@ def test_entity_details(mcp_setup):
     assert detail["id"] == eid
     assert detail["entity_class"] == "person"
     assert eid in detail["text"]  # kleio rendering contains the id
+
+    # format="markdown" falls back to kleio when the class has no renderer
+    as_markdown = entity_details(mcp_setup["db_name"], ids=[eid], format="markdown")
+    assert as_markdown["details"][0]["text"] == detail["text"]
+
+    # while Attribute renders its own markdown (regression: the method was
+    # misnamed to_markdownn, invisible to the hasattr check)
+    from timelink.api.models.attribute import Attribute
+
+    db = get_context().databases.get(mcp_setup["db_name"])
+    with db.session() as session:
+        attribute_id = session.query(Attribute.id).filter(Attribute.entity == eid).first()[0]
+    rendered = entity_details(mcp_setup["db_name"], ids=[attribute_id], format="markdown")
+    assert "**Type:**" in rendered["details"][0]["text"]
 
 
 def test_entity_details_rejects_too_many_ids(mcp_setup):

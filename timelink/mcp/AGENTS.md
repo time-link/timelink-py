@@ -16,7 +16,7 @@ Edit the files there and nowhere else: a second copy of the model and
 the conventions used to live in this file and drifted behind the
 packaged one.
 
-The tool set is specified in `docs/mcp-tools-draft.md` (25 tools, eight
+The tool set is specified in `docs/mcp-tools-draft.md` (26 tools, eight
 groups). Tabular tools take `row_limit`/`offset` and return
 `{rows, row_count, truncated, next_offset}` — page with `next_offset`
 instead of asking for huge pages; the server caps pages at
@@ -28,6 +28,7 @@ instead of asking for huge pages; the server caps pages at
 | You want to… | Tool |
 |---|---|
 | See which projects exist (including ones with no database yet) | `list_projects` |
+| Advise on migrating a legacy MHK home | `scan_mhk_home` (read-only; the migration itself is the `timelink migrate mhk` CLI) |
 | See which databases exist | `list_databases` → `db_info` → `db_schema` |
 | Know how much of a database is identified | `db_info` → `identity`, and read its `note` |
 | Know which attribute types exist | `attribute_types` — the first step of every attribute search |

@@ -122,6 +122,7 @@ def discover_projects(root: Path) -> list[dict]:
     nearest enclosing project (None for top-level projects).
     """
     projects: list[dict] = []
+    root = root.expanduser()
     if not root.is_dir():
         return projects
 
@@ -165,9 +166,10 @@ def get_timelink_projects(directory_path: str | Path | None = None) -> list[dict
 
     Args:
         directory_path: the timelink home to search; None searches the
-            current working directory (as the CLI does).
+            current working directory (as the CLI does). ``~`` and
+            ``~user`` prefixes are expanded.
     """
-    root = Path(directory_path or os.getcwd())
+    root = Path(directory_path or os.getcwd()).expanduser()
     return discover_projects(root)
 
 
@@ -178,7 +180,7 @@ def create_project(name: str, home: str | Path | None = None, *, force: bool = F
     (``sources``, ``structures``, ``database/sqlite``, ``inferences``,
     ``notebooks``) and the ``.timelink-project`` marker; the home root
     gets the ``.timelink-home`` marker when it does not have it yet,
-    and ``system/db/sqlite`` when the home is created from scratch.
+    and ``system/database/sqlite`` when the home is created from scratch.
     The result is discoverable by :func:`discover_projects` and
     recognized by ``KleioServer.find_local_kleio_home``.
 
@@ -228,7 +230,8 @@ def create_project(name: str, home: str | Path | None = None, *, force: bool = F
     if not (root / HOME_MARKER).exists():
         (root / HOME_MARKER).touch()
     if not home_existed:
-        (root / "system" / "db" / "sqlite").mkdir(parents=True, exist_ok=True)
+        # users+projects database directory, per the timelink-home layout
+        (root / "system" / "database" / "sqlite").mkdir(parents=True, exist_ok=True)
     return {"name": name, "path": str(project_dir), **project_layout(project_dir)}
 
 
