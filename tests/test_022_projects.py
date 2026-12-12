@@ -156,7 +156,7 @@ def test_create_project_scaffolds_discoverable_project(tmp_path):
 
     # a fresh home is a full multi-project home
     assert (home / ".timelink-home").is_file()
-    assert (home / "system" / "db" / "sqlite").is_dir()
+    assert (home / "system" / "database" / "sqlite").is_dir()
 
     # ... and the project is discovered with the strict layout facts
     projects = {p["name"]: p for p in get_timelink_projects(home)}

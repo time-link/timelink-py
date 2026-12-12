@@ -180,7 +180,7 @@ def create_project(name: str, home: str | Path | None = None, *, force: bool = F
     (``sources``, ``structures``, ``database/sqlite``, ``inferences``,
     ``notebooks``) and the ``.timelink-project`` marker; the home root
     gets the ``.timelink-home`` marker when it does not have it yet,
-    and ``system/db/sqlite`` when the home is created from scratch.
+    and ``system/database/sqlite`` when the home is created from scratch.
     The result is discoverable by :func:`discover_projects` and
     recognized by ``KleioServer.find_local_kleio_home``.
 
@@ -230,7 +230,8 @@ def create_project(name: str, home: str | Path | None = None, *, force: bool = F
     if not (root / HOME_MARKER).exists():
         (root / HOME_MARKER).touch()
     if not home_existed:
-        (root / "system" / "db" / "sqlite").mkdir(parents=True, exist_ok=True)
+        # users+projects database directory, per the timelink-home layout
+        (root / "system" / "database" / "sqlite").mkdir(parents=True, exist_ok=True)
     return {"name": name, "path": str(project_dir), **project_layout(project_dir)}
 
 

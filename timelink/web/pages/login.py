@@ -3,6 +3,7 @@ from typing import Optional
 from fastapi.responses import RedirectResponse
 from timelink.web.models.user import User
 from passlib.hash import argon2
+from timelink.mhk.passwords import verify_mhk_password
 from timelink.web import timelink_web_utils
 from timelink.web.pages import github_login
 
@@ -37,8 +38,15 @@ class Login:
                 if user is not None and getattr(user, 'disabled', False):
                     ui.notify('This account is disabled', color='negative')
                     return
-                if (user is not None and user.hashed_password
-                        and argon2.verify(password.value, user.hashed_password)):
+                password_ok = user is not None and user.hashed_password and argon2.verify(
+                    password.value, user.hashed_password)
+                if not password_ok and user is not None and user.hashed_password:
+                    # migrated MHK accounts keep their legacy hash until first login
+                    if verify_mhk_password(username.value, password.value, user.hashed_password):
+                        user.hashed_password = argon2.hash(password.value)
+                        session.commit()
+                        password_ok = True
+                if password_ok:
                     app.storage.user.update({
                         'username': user.name,
                         'nickname': user.nickname,
