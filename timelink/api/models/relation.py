@@ -57,13 +57,59 @@ class Relation(Entity):
 
     __table_args__ = (Index("relations_type_value", "the_type", "the_value"),)
 
+    # key of extra_info["destination"] with the destination of a relation
+    # that waits for an occurrence not in the database yet
+    PENDING_DESTINATION = "pending_destination"
+
     @property
     def dest_class(self):
         if self.dest is None:
-            relinfo = repr(self)
-            warnings.warn(f"Missing destination for relation\n {relinfo}", UserWarning, stacklevel=2)
+            if self.pending_destination is None:
+                relinfo = repr(self)
+                warnings.warn(f"Missing destination for relation\n {relinfo}", UserWarning, stacklevel=2)
             return None
         return self.dest.pom_class
+
+    @property
+    def pending_destination(self):
+        """The destination of a relation waiting for an occurrence not in the database yet
+
+        A same_as whose destination was not in the database when its source
+        was imported is stored with an empty ``destination`` and the intended
+        destination here.
+        """
+        if self.destination is not None or not self.extra_info:
+            return None
+        return self.extra_info.get("destination", {}).get(self.PENDING_DESTINATION)
+
+    def set_pending_destination(self, target: str):
+        """Wait for a destination that is not in the database yet
+
+        The relation keeps its place in the database with an empty
+        ``destination``, and the destination it will have in ``extra_info``.
+        """
+        extra_info = dict(self.extra_info or {})
+        # the same information the import keeps for a destination element
+        destination = dict(extra_info.get("destination") or {})
+        destination.setdefault("kleio_element_name", "destination")
+        destination.setdefault("kleio_element_class", "destination")
+        destination.setdefault("entity_attr_name", "destination")
+        destination.setdefault("entity_column_class", "destination")
+        destination[self.PENDING_DESTINATION] = target
+        extra_info["destination"] = destination
+        self.extra_info = extra_info
+        self.destination = None
+
+    def clear_pending_destination(self):
+        """The destination was imported: the relation no longer waits for it"""
+        destination = (self.extra_info or {}).get("destination")
+        if not destination or self.PENDING_DESTINATION not in destination:
+            return
+        extra_info = dict(self.extra_info)
+        extra_info["destination"] = {
+            key: value for key, value in destination.items() if key != self.PENDING_DESTINATION
+        }
+        self.extra_info = extra_info
 
     @property
     def org_class(self):
@@ -117,8 +163,9 @@ class Relation(Entity):
                 return s
 
             if self.the_type == "identification":
-
-                return f"{ident}rel$identification/{self.the_value}/{self.dest_name}/{self.destination}/{ftld(self.the_date)}"
+                # a relation waiting for its destination still says which one
+                destination = self.destination or self.pending_destination
+                return f"{ident}rel$identification/{self.the_value}/{self.dest_name}/{destination}/{ftld(self.the_date)}"
 
             if self.dest is not None:
                 if self.dest.pom_class in [
@@ -159,7 +206,7 @@ class Relation(Entity):
             f"**Type:** {self.the_type}\n"
             f"**Value:** {self.the_value}\n"
             f"**Origin:** {self.org_name} ({self.origin})\n"
-            f"**Destination:** {self.dest_name} ({self.destination})\n"
+            f"**Destination:** {self.dest_name} ({self.destination or self.pending_destination})\n"
             f"**Date:** {ftld(self.the_date)}\n"
             f"**Observation:** {self.obs or 'None'}\n"
         )

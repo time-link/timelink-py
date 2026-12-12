@@ -173,8 +173,9 @@ The pipeline is split so you stay in control; each step returns promptly.
 
 1. `get_import_status(database)` — what is stale? Translation statuses:
    `T` needs translation, `P/Q` in progress/queued, `V` valid, `W`
-   warnings, `E` errors. Import statuses: `N` new, `U` needs reimport,
-   `I` imported, `W`/`E` imported with warnings/errors.
+   warnings, `E` errors. Import statuses: `N` new, or its last import
+   did not complete, `U` needs reimport, `I` imported, `W`/`E` imported
+   with warnings/errors.
 2. `translate_sources(database)` — request translations (`force=True`
    for everything). Returns immediately.
 3. `wait_for_translations(database)` — bounded wait (default 120 s).

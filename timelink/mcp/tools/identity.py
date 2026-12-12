@@ -176,7 +176,8 @@ def entity_identity(database: str, ids: list[str], user: str | None = None) -> d
     and tells which is which. For an occurrence it lists the real
     entities, one per user, and the ``identification`` relations that
     assert its identity — including those whose destination is missing
-    from the database, which created no link. For a rid it lists the
+    from the database, which created no link; ``pending_target`` is the
+    occurrence a ``same_as`` relation waits for. For a rid it lists the
     occurrences with name, class and source.
 
     Args:
@@ -277,27 +278,36 @@ def _occurrence(session, db, named, entity_id: str, user: str | None) -> dict:
     relations = db.get_table("relations")
     entities = db.get_table("entities")
     destination_exists = select(entities.c.id).where(entities.c.id == relations.c.destination).exists()
-    assertions = (
-        session.execute(
-            select(
-                relations.c.id.label("relation_id"),
-                relations.c.origin,
-                relations.c.destination,
-                relations.c.the_value,
-                relations.c.the_date,
-                relations.c.obs,
-                case((relations.c.origin == entity_id, "out"), else_="in").label("direction"),
-                destination_exists.label("destination_exists"),
-            )
-            .where(
-                func.lower(relations.c.the_type) == IDENTIFICATION_TYPE,
-                or_(relations.c.origin == entity_id, relations.c.destination == entity_id),
-            )
-            .order_by(relations.c.id)
+    statement = (
+        select(
+            relations.c.id.label("relation_id"),
+            relations.c.origin,
+            relations.c.destination,
+            relations.c.the_value,
+            relations.c.the_date,
+            relations.c.obs,
+            case((relations.c.origin == entity_id, "out"), else_="in").label("direction"),
+            destination_exists.label("destination_exists"),
         )
-        .mappings()
-        .all()
+        .where(
+            func.lower(relations.c.the_type) == IDENTIFICATION_TYPE,
+            or_(relations.c.origin == entity_id, relations.c.destination == entity_id),
+        )
+        .order_by(relations.c.id)
     )
+    assertions = [dict(row) for row in session.execute(statement).mappings()]
+    waiting = [item["relation_id"] for item in assertions if item["destination"] is None]
+    pending_info = {}
+    if waiting:
+        # a same_as that waits for an occurrence of a source not imported yet
+        # keeps the occurrence in the extra_info of its relation
+        pending_info = dict(
+            session.execute(select(entities.c.id, entities.c.extra_info).where(entities.c.id.in_(waiting))).all()
+        )
+    for item in assertions:
+        extra_info = pending_info.get(item["relation_id"])
+        destination = extra_info.get("destination", {}) if isinstance(extra_info, dict) else {}
+        item["pending_target"] = destination.get("pending_destination")
 
     name = session.scalar(select(named.c.name).where(named.c.id == entity_id))
     return {
@@ -309,7 +319,7 @@ def _occurrence(session, db, named, entity_id: str, user: str | None) -> dict:
         "inside": entity.inside,
         "the_source": entity.the_source,
         "real_entities": [dict(row) for row in links],
-        "identification_relations": [dict(row) for row in assertions],
+        "identification_relations": assertions,
     }
 
 
@@ -332,8 +342,9 @@ def register(mcp) -> None:
             "Who an entity is, for up to 20 ids, accepting occurrence ids and real entity ids "
             "(rids) in one call. An occurrence returns the real entities it belongs to (one per "
             "user, with status, rule, source) and its identification relations, flagging those "
-            "whose destination is missing (they created no link). A rid returns its occurrences "
-            "with name, class and source. Params: ids (1 to 20), user (for occurrences, only this "
-            "user's identifications)."
+            "whose destination is missing (they created no link; pending_target tells which "
+            "occurrence a same_as waits for, to be linked when its source is imported). A rid "
+            "returns its occurrences with name, class and source. Params: ids (1 to 20), user (for "
+            "occurrences, only this user's identifications)."
         ),
     )(_wrapped(entity_identity))

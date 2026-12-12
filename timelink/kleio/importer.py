@@ -52,6 +52,8 @@ def import_from_xml(
             - 'person_rate': number of persons (entities of class 'person')
             - 'nerrors': number of errors during import
             - 'errors': list of error messages
+            - 'nwarnings': number of warnings during import
+            - 'warnings': list of warning messages
 
     Examples:
         Returned statistical information when stats=True
@@ -136,6 +138,8 @@ def import_from_xml(
             "person_rate": prate,
             "nerrors": len(kleio_handler.errors),
             "errors": kleio_handler.errors,
+            "nwarnings": len(kleio_handler.warnings),
+            "warnings": kleio_handler.warnings,
         }
         return stats
 
