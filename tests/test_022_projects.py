@@ -320,3 +320,20 @@ def test_cli_create_upgrade(tmp_path):
     bad = runner.invoke(app, ["create", "upgrade", str(empty)])
     assert bad.exit_code == 1
     assert "not a Timelink project" in bad.output
+
+
+def test_get_timelink_projects_expands_user(tmp_path, monkeypatch):
+    """A ~-prefixed root is expanded, not silently treated as a literal
+    directory name (which made every ~ path return an empty listing)."""
+    import os
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    (tmp_path / "myhome").mkdir()
+    (tmp_path / "myhome" / "projects" / "alpha" / "sources").mkdir(parents=True)
+
+    from timelink.api.projects import get_timelink_projects
+
+    projects = get_timelink_projects("~/myhome")
+    assert [p["name"] for p in projects] == ["alpha"]
+    assert projects[0]["path"] == str(tmp_path / "myhome" / "projects" / "alpha")
+    assert os.path.isabs(projects[0]["path"])
