@@ -1,15 +1,27 @@
 # Timelink MCP server — guide for agents
 
-How to use the Timelink MCP tools. The conceptual model and conventions
-below apply to **every** Timelink database; per-database specifics
-(vocabularies, class lists, table catalogue, query recipes) are in the
-`timelink://schema/{database}` resource — read it before heavy querying.
+How to use the Timelink MCP tools. **The reference itself lives in
+`timelink/mcp/data/`** and is what the server sends to agents; this file
+says where each piece is and how the server is put together.
 
-The tool set is specified in `docs/mcp-tools-draft.md` (20 tools, four
+| File in `timelink/mcp/data/` | Served as | Holds |
+|---|---|---|
+| `overview.md` | server `instructions` at connect; the default of `timelink_guide` | what the data means, the workflows, the topic index |
+| `db-structure.md` | `timelink_guide(topic="structure")`; `timelink://schema/{database}` | conceptual model, tables, views, conventions, recipes |
+| `linking.md` | `timelink_guide(topic="linking")` | occurrences vs real entities, identity relations, links, statuses, users |
+| `strategies.md` | `timelink_guide(topic="strategies")` | the canonical query playbooks; the Python package beyond the tools |
+
+Every topic is also a static resource at `timelink://guide/<topic>`.
+Edit the files there and nowhere else: a second copy of the model and
+the conventions used to live in this file and drifted behind the
+packaged one.
+
+The tool set is specified in `docs/mcp-tools-draft.md` (26 tools, eight
 groups). Tabular tools take `row_limit`/`offset` and return
 `{rows, row_count, truncated, next_offset}` — page with `next_offset`
 instead of asking for huge pages; the server caps pages at
-`TIMELINK_MCP_MAX_ROWS` (default 500).
+`TIMELINK_MCP_MAX_ROWS` (default 500). A page with no rows carries
+`note`, a string saying what was checked and what to try next.
 
 ## When to reach for each tool
 
@@ -18,20 +30,26 @@ instead of asking for huge pages; the server caps pages at
 | See which projects exist (including ones with no database yet) | `list_projects` |
 | Advise on migrating a legacy MHK home | `scan_mhk_home` (read-only; the migration itself is the `timelink migrate mhk` CLI) |
 | See which databases exist | `list_databases` → `db_info` → `db_schema` |
+| Know how much of a database is identified | `db_info` → `identity`, and read its `note` |
 | Know which attribute types exist | `attribute_types` — the first step of every attribute search |
 | Know what an attribute type can be | `attribute_values` — **always before** filtering on values |
 | Find entities by a property | `find_entities_by_attribute` (the workhorse) |
 | Find a person by name | `find_persons_by_name` (`similar=true` strips de/da/dos/…) |
-| The full profile of one entity | `entity_attributes` (table) or `entity_details` (Kleio rendering, ≤5 ids) |
-| Relations of one entity | `entity_relations`; population-level relation search → `find_relations` |
+| The full profile of one entity, or a whole act as transcribed | `entity_details` (Kleio rendering, ≤5 ids); `entity_attributes` for a table |
+| Relations of one entity, between named entities | `entity_relations`; population-level relation search → `find_relations` |
+| The acts an entity takes part in, or the entities in an act | `entity_acts` / `act_participants` |
+| Where an entity comes from | `entity_source` |
+| Which real entity an occurrence belongs to, or the occurrences of a real entity | `entity_identity`; one user's real entities → `find_real_entities` |
+| The reference for a topic | `timelink_guide(topic=...)` |
 | Update the database from sources | `get_import_status` → `translate_sources` → `wait_for_translations` → `import_from_sources` → `get_import_status` |
 | Understand a failed translation/import | `get_translation_report` / `get_import_report`; `kleio_server_info` if the server itself is the problem |
 
 The **attribute-values-before-search pattern**: vocabularies are
 data-dependent (`naturalidade` in one project is `local-nascimento` in
 another). Call `attribute_types` to see which types exist, then
-`attribute_values(the_type=...)` for the vocabulary, then filter —
-wrong-value searches silently return nothing, they don't error.
+`attribute_values(the_type=...)` for the vocabulary, then filter — a
+wrong value returns an empty page, not an error; its `note` names the
+closest types or the frequent values.
 
 **Registered projects anywhere on the machine.** Besides the
 configured home, the server unions the machine registry
@@ -48,61 +66,34 @@ A bare name that matches several databases raises an error listing the
 candidates — disambiguate with the qualified `project/name` form or a
 path.
 
-## Conceptual model
+## The four facts agents get wrong
 
-1. **Everything is an entity.** Every person, act, source, object, relation
-   and attribute has one row in the `entities` table with a unique string
-   `id`. Class-specific data lives in *specialization tables*
-   (`persons`, `acts`, ...) sharing the same `id` (joined-table
-   inheritance). The entity's class is in `entities.class` (a.k.a.
-   `pom_class`); it determines which specialization table completes it.
-2. **Attributes are data about one entity** (`attributes` table): a
-   `the_type` / `the_value` / `the_date` triple plus provenance. Think
-   "property with citation", e.g. type `naturalidade`, value `Soure`,
-   date `16010230`.
-3. **Relations connect two entities** (`relations` table): origin →
-   destination with `the_type` / `the_value` / `the_date`. Participation
-   in an act is a relation of type `function-in-act` (origin = person,
-   destination = act, value = the function/role). Identity assertions are
-   relations of type `identification`.
-4. **Provenance is everywhere.** Each entity records the `source` id it
-   came from, its position in the source (`the_line`, `the_level`,
-   `the_order`), its containing group (`inside`), and the Kleio group
-   name that produced it (`groupname`). Two databases of the same sources
-   have the same ids; different sources generate different ids.
-5. **Classes are dynamic.** The set of entity classes is itself stored in
-   the database (`classes` + `class_attributes` tables). A project can
-   define new Kleio groups that map to new specialization tables created
-   at import time. Never assume the class list; enumerate it with
-   `db_schema`.
+They are in the overview every agent receives; they matter most when
+you change the tools.
 
-## Conventions that are easy to get wrong
-
-* **Dates are strings, not date types.** Format `yyyymmdd` with partial
-  dates allowed (`1712`, `171203`, `17120300` when day unknown). Filter by
-  lexical range: `dates_in = ["1535", "1600"]` matches years 1536–1599
-  (bounds are exclusive). Never cast to SQL date types; compare as
-  strings.
-* **`the_type`/`the_value` vocabularies are data-dependent.** Always list
-  the vocabulary first (`attribute_values` tool) before filtering on
-  values. Values can also be checked with wildcards: `the_value = "Coimbra%"`.
-* **String filters are SQL LIKE** (`%` any string, `_` one char); lists
-  mean exact IN-match. `find_entities_by_attribute` applies LIKE when
-  `the_type`/`the_value` is a string and IN when it is a list.
-* **`class` vs `groupname` vs table name.** `entities.class` selects the
-  specialization table; `groupname` is the Kleio group (many groups can
-  map to one class — several person-like groups → `person`). Use
-  `class`/`entity_type` for queries; use `groupname` when you want to
-  restrict to one source structure.
-* **Ids are strings** even when they look numeric (`'140338'`). Quote them.
-* **Duplicate persons are expected.** The same historical person appears
-  once per source with different ids; attributes from different sources
-  attach to different occurrence-ids. Consolidation is via
-  `rentities`/`links` or `identification` relations — do not assume
-  name equality.
-* **`extra_info` JSON** may carry the original wording and comments of a
-  value. When precision matters, look there.
-* **Acts have no participant columns** — always go through relations.
+1. **A `persons` row is a source occurrence, not a person.** The same
+   historical person appears once per source with a different id each
+   time. The resolved person is a real entity (`rentities`), tied to its
+   occurrences by `links`, per user. Searches return occurrences;
+   `entity_identity` and `find_real_entities` return people.
+2. **`function-in-act` and `identification` are meta-relations.** The
+   generic relation tools read the `nrelations` view, which joins both
+   parties to `named_entities` (persons, objects, geoentities), so they
+   return neither. Each has tools of its own, reading the tables
+   directly because any class can take part in an act: participation in
+   `tools/participation.py` (`entity_acts`, `act_participants`), identity
+   in `tools/identity.py` (`entity_identity`, `find_real_entities`). Their
+   empty results say so in a `note`; change `strategies.md` §6 and
+   `hints.py` together.
+3. **An `identification` destination is an occurrence id, never a rid.**
+   The relation says "this occurrence is the same as that occurrence";
+   the real entity is reached through `links`. A destination can be
+   missing from the database (its source was never imported here), and
+   then no link exists — `entity_identity` reports `destination_exists`.
+4. **Dates are not always plain `yyyymmdd`.** Kleio qualifiers and ranges
+   (`>1755`, `<1645`, `>1755:<1758`) are common in real databases and
+   sort outside a `dates_in` string range, which then drops them
+   silently. A date filter is a narrowing step, never a guarantee.
 
 ## The update workflow
 
@@ -128,5 +119,28 @@ explicit path only to reach beyond it.
    `kleio_server_info` shows the server's url/version/health if updates
    misbehave (the token is never exposed).
 
-Deliberately absent from v1: raw SQL `query` (use the curated tools),
-write operations other than the import pipeline, and network generation.
+## Layout of the package
+
+- `server.py` — FastMCP assembly: `INSTRUCTIONS` is the overview topic;
+   registers the tools and one static resource per guide topic.
+- `guide.py` — `TOPICS`: topic name → packaged file and summary. A new
+   topic is an entry here and a file in `data/`.
+- `hints.py` — the `note` builders, run only when a result is empty.
+- `paging.py`, `errors.py`, `databases.py`, `kleio.py`, `config.py` —
+  paging, error surfacing, the connection cache, the Kleio server, the
+  `TIMELINK_MCP_*` settings.
+- `tools/` — one module per group; `register(mcp)` attaches plain
+  functions wrapped in `tool_errors`, so the functions stay testable.
+  `participation.py` and `provenance.py` read the `entities`,
+  `relations`, `acts` and `sources` tables directly, so they depend on
+  no view's idea of which classes are "named": a participant or an act
+  can be a project-specific class.
+
+When you add a tool: describe it in `docs/mcp-tools-draft.md`, add it to
+`EXPECTED_TOOLS` in `tests/test_140_mcp_server.py`, and mention it in
+the guide topic it belongs to — an agent only knows what a tool is for
+if a description or the guide says so.
+
+Deliberately absent: raw SQL `query` (use the curated tools), write
+operations other than the import pipeline (the identity tools are
+read-only), and network generation.

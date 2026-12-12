@@ -1,7 +1,12 @@
-"""Relation tools: find_relations, entity_relations (§3.9–3.10).
+"""Relation tools: find_relations, entity_relations (§3.11–3.12).
 
 Both build on the ``nrelations`` view (relations joined with
-``named_entities`` on both sides). Paging is pushed down to SQL with the
+``named_entities`` on both sides), so they cover relations between named
+entities — persons, objects, geoentities — and leave out the ones with an
+act at one end (``function-in-act``, the participation in an act) or with
+a missing party. Participation has tools of its own
+(:mod:`timelink.mcp.tools.participation`); an empty result says so in a
+``note`` (:mod:`timelink.mcp.hints`). Paging is pushed down to SQL with the
 ``LIMIT n+1 OFFSET m`` trick, so large relation spaces are never fetched
 whole.
 """
@@ -13,7 +18,8 @@ from sqlalchemy import and_, or_, select, true
 from timelink.api.models.entity import Entity
 from timelink.mcp.context import get_context
 from timelink.mcp.errors import tool_errors as _wrapped
-from timelink.mcp.paging import clamp_limit, json_safe, page_from_fetch
+from timelink.mcp.hints import entity_relation_note, relation_search_note
+from timelink.mcp.paging import clamp_limit, json_safe, page_from_fetch, with_note
 
 
 def _dates_conditions(date_col, dates_in: list[str] | None):
@@ -80,7 +86,19 @@ def find_relations(
     stmt = select(*view.c).where(and_(*conditions) if conditions else true()).limit(limit + 1).offset(offset)
     with db.session() as session:
         rows = [json_safe(dict(row)) for row in session.execute(stmt).mappings().all()]
-    return page_from_fetch(rows, offset, limit)
+    page = page_from_fetch(rows, offset, limit)
+    if not page["rows"] and offset == 0:
+        note = relation_search_note(
+            db,
+            relation_type=relation_type,
+            relation_value=relation_value,
+            origin_id=origin_id,
+            destination_id=destination_id,
+            dates_in=dates_in,
+            name_filters=bool(origin_name or destination_name),
+        )
+        page = with_note(page, note)
+    return page
 
 
 def entity_relations(
@@ -147,7 +165,10 @@ def entity_relations(
                 "other_class": classes.get(other_id),
             }
         )
-    return page_from_fetch([json_safe(row) for row in rows], offset, limit)
+    page = page_from_fetch([json_safe(row) for row in rows], offset, limit)
+    if not page["rows"] and offset == 0:
+        page = with_note(page, entity_relation_note(db, id, direction, relation_type))
+    return page
 
 
 def register(mcp) -> None:
@@ -157,16 +178,21 @@ def register(mcp) -> None:
         description=(
             "Search the relation space by type, value, date and/or the parties "
             "involved (ids or name patterns). relation_type and name filters use "
-            "LIKE wildcards (e.g. kinship%, function-in-act). For exploring all "
-            "relations of one entity use entity_relations instead."
+            "LIKE wildcards (e.g. kinship%, parentesco). Covers relations between "
+            "named entities (persons, objects, geoentities); participation in acts "
+            "(function-in-act) is not returned — for an act's participants use "
+            "act_participants, for an entity's acts entity_acts. For all relations of "
+            "one entity use entity_relations."
         ),
     )(_wrapped(find_relations))
     mcp.tool(
         name="entity_relations",
         description=(
-            "All relations of one entity (direction=out|in|both), with the name "
-            "and class of the other side. Participation in acts appears as "
-            "function-in-act relations; identity assertions as identification. "
-            "Chain with entity_details on the other_id values."
+            "Relations of one entity (direction=out|in|both) with the name and "
+            "class of the other side — kinship, professional and similar relations "
+            "between named entities. Participation in acts (function-in-act) is not "
+            "included: use entity_acts for the acts of an entity and act_participants "
+            "for the entities in an act. Identity assertions are had with "
+            "entity_identity. Chain with entity_details on the other_id values."
         ),
     )(_wrapped(entity_relations))

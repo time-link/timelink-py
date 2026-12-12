@@ -1,4 +1,4 @@
-"""Source-update pipeline tools (§3.11–3.17).
+"""Source-update pipeline tools (§3.13–3.19).
 
 The library's single blocking ``db.update_from_sources`` call is split
 into three tools the agent orchestrates: ``translate_sources`` (request

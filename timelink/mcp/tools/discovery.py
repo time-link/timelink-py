@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from timelink.mcp.context import get_context
 from timelink.mcp.errors import tool_errors as _wrapped
+from timelink.mcp.tools.identity import identity_summary
+
+#: users listed by name in the db_info note before "..." takes over
+_NOTE_USERS = 8
 
 
 def list_projects(directory: str | None = None) -> dict:
@@ -51,15 +55,23 @@ def list_databases(db_type: str | None = None, directory: str | None = None) -> 
 
 
 def db_info(database: str) -> dict:
-    """Report what is in one database: row counts, entity classes, views, version.
+    """Report what is in one database: row counts, entity classes, views, version,
+    and how much of it is identified.
 
     The "what is in this database" entry point — call it after
-    ``list_databases`` and before ``db_schema``.
+    ``list_databases`` and before ``db_schema``. The ``identity`` block
+    counts the real entities and links by user and status; the ``note``
+    reads the row counts the way the data means them (persons are
+    occurrences).
 
     Args:
         database: database name as shown by ``list_databases``; when the
             same name exists in several projects, use the qualified
             ``project/name`` form or a path.
+
+    Returns:
+        ``{database, db_type, tables, entity_classes, views, version,
+        kleio_server_attached, identity, note}``.
     """
     db = get_context().databases.get(database)
     tables = [{"name": name, "rows": count} for name, count in db.table_row_count()]
@@ -67,6 +79,7 @@ def db_info(database: str) -> dict:
         version = db.get_database_version()
     except Exception:  # alembic_version table may be absent on partial dbs
         version = None
+    identity = identity_summary(db)
     return {
         "database": database,
         "db_type": db.db_type,
@@ -75,16 +88,39 @@ def db_info(database: str) -> dict:
         "views": db.view_names(),
         "version": version,
         "kleio_server_attached": db.get_kleio_server() is not None,
+        "identity": identity,
+        "note": _identity_note(tables, identity),
     }
+
+
+def _identity_note(tables: list[dict], identity: dict | None) -> str | None:
+    """Say what the person and real entity counts mean, in one sentence."""
+    if identity is None:
+        return None
+    persons = next((table["rows"] for table in tables if table["name"] == "persons"), 0)
+    broken = identity["identification_missing_destination"]
+    tail = (
+        f"{broken} of {identity['identification_relations']} identity assertions point to an "
+        "entity missing from this database. Identity: entity_identity / find_real_entities; "
+        "guide: timelink_guide(topic='linking')."
+    )
+    if not identity["real_entities"]:
+        return f"Persons are source occurrences, not people: {persons} person rows and nothing identified here. {tail}"
+    users = [f"'{user}' ({count})" for user, count in identity["real_entities_by_user"].items()]
+    more = f" and {len(users) - _NOTE_USERS} others" if len(users) > _NOTE_USERS else ""
+    return (
+        f"Persons are source occurrences, not people: {persons} person rows against "
+        f"{identity['real_entities']} real entities (by user: {', '.join(users[:_NOTE_USERS])}{more}). {tail}"
+    )
 
 
 def db_schema(database: str, model_or_table: str | None = None) -> dict:
     """Describe one entity class / table / view, or list the group→model mapping.
 
     Without ``model_or_table``, returns the Kleio-group → ORM-class
-    mapping, which tells you which ``entity_type`` values and which
+    mapping, which tells the agent which ``entity_type`` values and which
     attribute-bearing groups exist. The conceptual model and query recipes
-    are in the ``timelink://schema/{database}`` resource.
+    are the ``structure`` topic of ``timelink_guide``.
 
     Args:
         database: database name as shown by ``list_databases``.
@@ -212,10 +248,12 @@ def register(mcp) -> None:
         name="db_info",
         description=(
             "Report the contents of one database: row counts per table, entity "
-            "classes, views, alembic version, whether a Kleio server is attached. "
-            "The 'what is in this database' entry point. The database parameter "
-            "accepts the name, 'project/name' when the name exists in several "
-            "projects, or a path."
+            "classes, views, alembic version, whether a Kleio server is attached, "
+            "and an identity summary (real entities and links by user and status). "
+            "Read its note: it says what the counts mean (persons are source "
+            "occurrences). The 'what is in this database' entry point; the guide "
+            "behind it is timelink_guide. The database parameter accepts the name, "
+            "'project/name' when the name exists in several projects, or a path."
         ),
     )(_wrapped(db_info))
     mcp.tool(
@@ -224,7 +262,7 @@ def register(mcp) -> None:
             "Describe one entity class, table or view (columns and types), or — "
             "when called without model_or_table — list the Kleio-group to "
             "ORM-class mapping, which shows valid entity_type values and "
-            "attribute-bearing groups. See also the timelink://schema/{database} "
-            "resource for the conceptual model and query recipes."
+            "attribute-bearing groups. The conceptual model and the query "
+            "recipes are in timelink_guide(topic='structure')."
         ),
     )(_wrapped(db_schema))

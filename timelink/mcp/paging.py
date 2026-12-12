@@ -4,7 +4,8 @@ Conventions (``docs/mcp-tools-draft.md`` §2): every tabular tool takes
 ``row_limit`` (default per tool) and ``offset`` (default 0), and returns
 ``{rows, row_count, truncated, next_offset}`` — ``next_offset`` is present
 when more rows exist. The per-page hard cap comes from
-``TIMELINK_MCP_MAX_ROWS``.
+``TIMELINK_MCP_MAX_ROWS``. A page with no rows may carry a ``note``
+explaining why (see :mod:`timelink.mcp.hints`).
 """
 
 from __future__ import annotations
@@ -91,6 +92,19 @@ def page_from_fetch(rows: list[dict], offset: int, limit: int) -> dict:
     return result
 
 
-def empty_page() -> dict:
-    """The standard response shape for a query with no results."""
-    return {"rows": [], "row_count": 0, "truncated": False, "total_count": 0}
+def empty_page(note: str | None = None) -> dict:
+    """The standard response shape for a query with no results.
+
+    ``note`` says what was checked and what to try next (the builders are
+    in :mod:`timelink.mcp.hints`); it is the key every tool uses for such
+    remarks.
+    """
+    page = {"rows": [], "row_count": 0, "truncated": False, "total_count": 0}
+    return with_note(page, note)
+
+
+def with_note(page: dict, note: str | None) -> dict:
+    """Return ``page`` carrying ``note`` when there is one."""
+    if note:
+        page["note"] = note
+    return page
