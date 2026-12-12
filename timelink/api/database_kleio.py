@@ -16,7 +16,7 @@ from timelink.api.models.system import KleioImportedFileSchema
 from timelink.kleio import KleioFile, KleioServer, import_status_enum
 from timelink.kleio.importer import import_from_xml
 
-from .database_utils import get_import_status
+from .database_utils import get_import_status, last_imported_by_name
 
 
 class DatabaseKleioMixin:
@@ -160,7 +160,10 @@ class DatabaseKleioMixin:
             if match_path:
                 result = session.query(KleioImportedFile).filter(KleioImportedFile.path == path).first()
             else:
-                result = session.query(KleioImportedFile).filter(KleioImportedFile.name == path).first()
+                # a file imported through different kleio_homes has a row per
+                # path; the report of its last completed import is the one to show
+                rows = session.query(KleioImportedFile).filter(KleioImportedFile.name == path).all()
+                result = last_imported_by_name(rows).get(path)
             if result is not None:
                 s = result.error_rpt + "\n" + result.warning_rpt
             else:

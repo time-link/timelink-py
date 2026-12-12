@@ -6,7 +6,6 @@ from itertools import chain
 from typing import Optional
 
 from sqlalchemy import Enum, ForeignKey, Integer, String, UniqueConstraint, update
-from sqlalchemy.exc import MultipleResultsFound
 from sqlalchemy.orm import Mapped, mapped_column, object_session, relationship
 
 from .aregister import ARegister
@@ -378,9 +377,6 @@ class REntity(Entity):
         if session is None:
             raise ValueError("Error, session needed")
 
-        if "deh-ferdinand-verbiest" in [id1, id2]:
-            print(f"DEBUG same_as({id1}, {id2})")
-
         # session.commit()
         # session.begin()
         if id1 == id2:
@@ -636,7 +632,7 @@ class REntity(Entity):
 
     @classmethod
     def recover_rentity(cls, occ: str, user="user", session=None):
-        """Recover a real entity from an occurrence
+        """Recover the real entity an occurrence had before a reimport
 
         This method is used to recover a real entity an occurrence
         that were previously linked to the real entity. It is used to avoid
@@ -648,8 +644,13 @@ class REntity(Entity):
         saved before a source is reimported.
 
         If the occurence was previously linked to a real entity
-        and currently the real entity has no links to entities
-        then the id of the real entity is returned
+        and the real entity still exists then the id of the real
+        entity is returned.
+
+        An occurrence can have more than one backup link when it changed
+        real entity between imports (for instance after a merge). The most
+        recently saved one is the identification to recover; older ones are
+        only used when the real entity of the most recent one no longer exists.
 
         Args:
             id1: id of the first occurrence
@@ -658,56 +659,37 @@ class REntity(Entity):
 
         Returns:
             The real entity id if the occurrence was linked to the real entity in the past
-            and the real entity is not linked to any other entity
+            and the real entity still exists, otherwise None
         """
         if session is None:
             raise ValueError("Error, session needed")
 
-        # session.commit()
-        # session.begin()
-        # check if Entity id1 and id2 exists and are of the same type
         eid1 = session.get(Entity, occ)
         if eid1 is None:
             raise OccurrenceMissingError(f"Error, {occ} must exist in the database")
 
-        # check if id1 is already linked
-        # Query the links table for entity=id1 and user=user and return the id,
-        # rid, and status
+        # newest backup first: BLink ids grow with the order in which
+        # the backups were saved
+        previous_rids = (
+            session.query(BLink.rid)
+            .filter(BLink.entity == occ, BLink.user == user)
+            .order_by(BLink.id.desc())
+            .all()
+        )
 
-        try:
-            r1_id = (
-                session.query(BLink.rid)
-                .filter(BLink.entity == occ, BLink.user == user)
-                .scalar()
-            )
-        except MultipleResultsFound:
-            logging.warning(
-                "recover_rentity: multiple BLink rows for entity=%s user=%s; deleting rows and ignoring backup rid",
-                occ,
-                user,
-            )
-            deleted = (
-                session.query(BLink)
-                .filter(BLink.entity == occ, BLink.user == user)
-                .delete(synchronize_session=False)
-            )
-            session.flush()
-            logging.warning(
-                "recover_rentity: deleted %s duplicate BLink rows for entity=%s user=%s",
-                deleted,
-                occ,
-                user,
-            )
-            r1_id = None
-
-        if r1_id is not None:
-            rentity = session.get(REntity, r1_id)
-            if rentity is not None:
-                result = r1_id
-            else:
-                result = None
-        else:
-            result = None
+        result = None
+        for (previous_rid,) in previous_rids:
+            if session.get(REntity, previous_rid) is not None:
+                if len(previous_rids) > 1:
+                    logging.info(
+                        "recover_rentity: %s backup links for entity=%s user=%s; using %s",
+                        len(previous_rids),
+                        occ,
+                        user,
+                        previous_rid,
+                    )
+                result = previous_rid
+                break
         return result
 
     @classmethod
