@@ -122,6 +122,7 @@ def discover_projects(root: Path) -> list[dict]:
     nearest enclosing project (None for top-level projects).
     """
     projects: list[dict] = []
+    root = root.expanduser()
     if not root.is_dir():
         return projects
 
@@ -165,9 +166,10 @@ def get_timelink_projects(directory_path: str | Path | None = None) -> list[dict
 
     Args:
         directory_path: the timelink home to search; None searches the
-            current working directory (as the CLI does).
+            current working directory (as the CLI does). ``~`` and
+            ``~user`` prefixes are expanded.
     """
-    root = Path(directory_path or os.getcwd())
+    root = Path(directory_path or os.getcwd()).expanduser()
     return discover_projects(root)
 
 
