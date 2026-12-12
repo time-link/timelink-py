@@ -362,6 +362,20 @@ def test_entity_details(mcp_setup):
     assert detail["entity_class"] == "person"
     assert eid in detail["text"]  # kleio rendering contains the id
 
+    # format="markdown" falls back to kleio when the class has no renderer
+    as_markdown = entity_details(mcp_setup["db_name"], ids=[eid], format="markdown")
+    assert as_markdown["details"][0]["text"] == detail["text"]
+
+    # while Attribute renders its own markdown (regression: the method was
+    # misnamed to_markdownn, invisible to the hasattr check)
+    from timelink.api.models.attribute import Attribute
+
+    db = get_context().databases.get(mcp_setup["db_name"])
+    with db.session() as session:
+        attribute_id = session.query(Attribute.id).filter(Attribute.entity == eid).first()[0]
+    rendered = entity_details(mcp_setup["db_name"], ids=[attribute_id], format="markdown")
+    assert "**Type:**" in rendered["details"][0]["text"]
+
 
 def test_entity_details_rejects_too_many_ids(mcp_setup):
     with pytest.raises(ValueError, match="between 1 and 5"):
