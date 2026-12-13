@@ -94,10 +94,14 @@ status `MANUAL`, `user` = the user's nickname, and
 | `INVALID` | Invalidated during an import |
 | `MHK`, `N` | Legacy: identifications imported from MHK, considered valid |
 
-Only `SOURCE`, `MANUAL` and the legacy values occur in practice today.
-When a merge happens, the surviving real entity is the one with the
-stronger status: manual over source, source over automatic; the legacy
-`MHK` / `N` values outrank all of these.
+Only `SOURCE`, `MANUAL` and the legacy values occur in practice today. A
+link created without an explicit status defaults to `N`. When a merge
+happens, the surviving real entity is the one with the stronger status
+(`STATUS_STRENGTH`): confirmed links — `MANUAL`, the legacy `MHK`/`N`,
+and the future `VALID` — over `SOURCE` over `AUTOMATIC` over
+`UNLINKED`; `INVALID` never survives. Ties break by smaller id, and a
+`real_id` argument matching one of the two merged real entities picks
+the survivor.
 
 Users seen in real databases: `"user"` for everything that came from the
 sources at import; a project or researcher name (`china-coimbra`,
@@ -164,8 +168,9 @@ real entities side by side, and one person may appear several times.
 - **`mode=backup` on authority registers** is stored
   (`aregisters.replace_mode`) and never read: such a file is imported
   like any other.
-- **A `VALID` status** is mentioned in the model's docstring and does
-  not exist as a value.
+- **A `VALID` status** — an automatic identification the user confirms,
+  weighing like `MANUAL` — is planned for when a linking engine
+  produces `AUTOMATIC` links; it does not exist as a value yet.
 
 ## 7. For agents that can run Python
 
