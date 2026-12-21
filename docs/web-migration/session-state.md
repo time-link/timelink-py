@@ -41,19 +41,27 @@ Earlier branch history (all on origin):
 
 ## Environment changes made this session
 
-* Installed into `/Users/jrc/develop/timelink-py/.venv`:
-  `apscheduler` 3.11.3, `passlib` 1.7.4, `argon2-cffi` 25.1.0
-  (these were used by the webapp but undeclared — now in packaging).
-* Docker was already running with two `timelinkserver/kleio-server`
-  containers (ports 8088, 8089) — the full-suite test run reused them.
+* Installed into `/Users/jrc/develop/timelink-py/.venv`
+  (2026-12-21, to match the re-merged tree): `nicegui` 2.24.2 →
+  **3.18.0** (per `requirements_web.txt`; note `nicegui-tabulator`
+  0.2.2 remains installed but requires nicegui<3 — it is no longer
+  imported by the code and can be uninstalled) and `mcp>=1.9.0` (new
+  `timelink/mcp` package, declared in `requirements.txt`). Earlier
+  session (2026-10-16): `apscheduler`, `passlib`, `argon2-cffi`.
+* Docker running `timelinkserver/kleio-server:12.9.588` (:8088) and
+  `mariadb:10` (:3307, legacy mhk tests) — reused by the suite.
 
 ## Validated state
 
-* Full pytest suite in the worktree: **391 passed / 13 skipped /
-  6 failed**; the 6 failures were 4× missing argon2 backend (fixed)
-  and 2× flaky `test_050_import_TL` kleio-import tests that pass on
-  re-run (race with Kleio server under load — hardening task in
-  roadmap Phase 1).
+* Full pytest suite after the 2026-12-21 re-merge of origin/main:
+  **555 passed / 14 skipped / 0 failed** (10 min; includes Kleio
+  translation tests and the web test files). Merge introduced no
+  regressions; conflict resolution was docs-only (roadmap Phase
+  1b/1c + D7 bullet preserved from this branch, main's reordered
+  Phase 2/2b structure kept).
+* Earlier run (2026-10-16, pre-re-merge): 391 passed / 13 skipped /
+  6 failed — all 6 explained (argon2 backend; flaky kleio imports,
+  since hardened with `kleio_retry`).
 * Test runs bump a `translations=N` counter inside tracked `.cli`
   fixtures under `tests/timelink-home/...` — restore with
   `git checkout -- tests/` after runs; do not commit that noise.
