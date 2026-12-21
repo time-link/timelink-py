@@ -23,28 +23,39 @@ column as work proceeds; keep commits on `timelink-web-dev`.
       web extra), two (`test_050_import_TL` kleio import tests) are
       flaky under full-suite load and pass on re-run. No merge
       regressions found.
-* [ ] Flakiness: the two `test_050_import_TL` tests race with the
-      Kleio server under load — needs retry/timeout hardening.
-* [ ] Make secrets configurable (storage_secret, admin password) via
-      env/settings; remove hardcoded defaults.
+* [x] Flakiness: the two `test_050_import_TL` tests race with the
+      Kleio server under load — hardened with a `kleio_retry`
+      decorator (3 attempts) plus fixing a swallowed import exception
+      (2026-10-16); full file now passes (20/20).
+* [x] Make secrets configurable (storage_secret, admin password) via
+      env/settings; remove hardcoded defaults (2026-10-16):
+      `TIMELINK_STORAGE_SECRET`, `TIMELINK_ADMIN_PASSWORD`,
+      `GITHUB_CLIENT_ID`/`GITHUB_CLIENT_SECRET` (committed GitHub
+      secret removed; GitHub login disabled when unset).
 * [ ] Gate the raw SQL console to manager/admin roles.
-* [ ] Reconcile duplicate stacks — keep `timelink/web/` as the only
-      app: fold JWT auth service, starlette-admin mount, kleio REST
-      endpoints, Jinja2 entity templates from `timelink/app/`; delete
-      deprecated `app/web/*`, duplicate `TimelinkWebApp`, duplicate
-      user/project models, empty static dirs.
-* [ ] Salvage from `test-jrc-web-merge`: `webapp_settings.py`
-      (pydantic settings), admin page, `extras/web-specs.md`.
+* [x] Reconcile duplicate stacks — `timelink/web/` is now the only
+      app (2026-10-16): REST endpoints salvaged into
+      `timelink/web/api.py` (mounted at `/api`), entity markdown
+      templates moved to `timelink/web/templates/`, user-property
+      methods ported into web `UserDatabase`; `timelink/app/` and
+      empty `timelink/static`/`timelink/statics` deleted, docs pruned.
+      Note: the app stack's "JWT auth" was a stub (get_current_user
+      returned None) — real token auth for `/api` is future work.
+* [x] Salvage from `test-jrc-web-merge` (2026-10-16):
+      `webapp_settings.py` → `timelink/web/backend/webapp_settings.py`;
+      `web-specs.md` → `docs/web-migration/reference/web-specs.md`.
+      The branch's admin page was an empty stub — skipped (the
+      consolidated stack already mounts starlette-admin).
 * [ ] After push: delete `gsilva-timelink-webapp`; retire
       `test-jrc-web-merge`, `test-gsilva-web-merge`.
 * [ ] Review side branches: `kleio-home-marker-walk` (project creation
       hardening — likely merge to main independently) and
       `export_rentities` (real-entity export sketch).
 
-## Phase 1b — Database-native free-form search (D5)
+## Phase 1b — Database-native free-form search (D5, recorded 2026-10-27)
 
 * [ ] `timelink/linking/normalize.py` — shared name/value normalizers
-      (prerequisite for both this phase and Phase 2; step 1 of the
+      (prerequisite for both this phase and Phase 2b; step 1 of the
       proposed port order in
       [record-linking-port.md](record-linking-port.md)).
 * [ ] `SearchBackend` interface; SQLite FTS5 backend (trigram +
@@ -54,7 +65,7 @@ column as work proceeds; keep commits on `timelink-web-dev`.
 * [ ] Demote Solr behind a flag (remove auto-start from default
       startup); delete `solr_wrapper.py` after one release if unused.
 
-## Phase 1c — Public access without registration (D6)
+## Phase 1c — Public access without registration (D6, recorded 2026-10-27)
 
 * [ ] `public_read` flag on `Project` + resource-level auth gating to
       replace the global `AuthMiddleware` anonymous-rejection.
@@ -64,21 +75,36 @@ column as work proceeds; keep commits on `timelink-web-dev`.
       [decisions.md](decisions.md)); admin-created local users if
       self-registration is removed.
 
-## Phase 2 — Record linking workstream (highest value)
+## Phase 2 — Web interface workstream (owner decision 2026-10-16: web
+interface first, then record linking, then GEDCOM)
 
-* [ ] Python linking engine `timelink/linking/` per
-      [record-linking-port.md](record-linking-port.md) (normalize →
-      statistics → blocking → compare → gtest rules → graph →
-      rentities → queue → dictionary).
-* [ ] Web linking page: same-as / unlink from `display_id_page`,
-      batch confirmation lists (`sameas_list.vm` equivalent),
-      per-user identification browser (`linking_show.vm` equivalent).
-* [ ] Linking dictionary export/import in web UI (productize
-      `docs/web-migration/reference/linking_dictionary.py`).
-* [ ] Linking-graph inspection page (`graph.vm` equivalent).
-* [ ] Preserve and display per-user link provenance in the linking UI
-      (D7: `rentities.user`, `links.user`, `rule='*robot'` — schema
-      already supports it).
+Build out the timelink/web app against the UX captured in
+[mhk-ux-walkthrough.md](mhk-ux-walkthrough.md) before porting the
+linking engine, so the engine grows alongside real pages.
+
+* [ ] Entity display pages to MHK parity: person/act/real-person
+  display with identifications tab, attribute/relation rendering
+  (Jinja2 entity markdown templates salvaged into
+  `timelink/web/templates/markdown/` are the starting point).
+  *Started (2026-10-16): manual linking loop done — person page has
+  the RID line, Same as/Link form and Unlink; `/id/{rid}` renders a
+  real-entity page with merged-biography, All the Acts, Related
+  Persons and Identifications tabs (batch same-as, safe-rid markers),
+  backed by `timelink/linking/service.py`. Also done: the IDList
+  batch mechanism (Save id + navbar Link preview + `/idlist` page)
+  and entity comments (Comment model + form on display pages).
+  The whole loop was verified live in the browser (same-as, tabs,
+  identifications, batch link, comments, unlink, IDList); two bugs
+  fixed along the way (LinkSchema.source not Optional; backslash
+  users-db path). Remaining: act-display parity checks.*
+* [ ] Sources pipeline page parity: translation/import status,
+  report viewers, git operations over the Kleio server API.
+* [ ] Explore/facets, calendar/timeline page (`calendar.vm`
+  equivalent — moved up from Phase 5), families page + family tab.
+* [x] API auth for `/api` (2026-10-20, Copilot PR review): the
+  session middleware now returns 401 for unauthenticated `/api`
+  calls instead of exempting them. Token-based auth for non-browser
+  API clients is still future work.
 * [x] Explore the running MHK instance (2026-10-16): done — full
       walkthrough with 19 screenshots in
       [mhk-ux-walkthrough.md](mhk-ux-walkthrough.md) (search, act/
@@ -86,6 +112,31 @@ column as work proceeds; keep commits on `timelink-web-dev`.
       dashboard with export/import, sources pipeline incl. git and
       report viewers, system, explore facets, calendar, SQL query,
       networks generation).
+
+## Phase 2b — Record linking (after the web interface bones exist)
+
+* [ ] Python linking engine `timelink/linking/` per
+      [record-linking-port.md](record-linking-port.md) (normalize →
+      statistics → blocking → compare → gtest rules → graph →
+      rentities → queue → dictionary). Port incrementally: build the
+      minimum slice the linking page needs first (same-as queue +
+      operations), then the statistical pipeline.
+      Reference implementation: `~/develop/mhk` (Java, read-only).
+* [~] Web linking page: same-as / unlink from `display_id_page`,
+      batch confirmation lists (`sameas_list.vm` equivalent),
+      per-user identification browser (`linking_show.vm` equivalent).
+      Done (2026-10-20): `/linking` page lists real entities with
+      occurrences, filterable by user, with unlink per occurrence
+      (existing links only — no automatic linking, per owner decision).
+* [ ] Preserve and display per-user link provenance in the linking UI
+      (D7, recorded 2026-10-27: `rentities.user`, `links.user`,
+      `rule='*robot'` — schema already supports it, no change needed).
+* [ ] Linking dictionary export/import in web UI (productize
+      `docs/web-migration/reference/linking_dictionary.py`).
+* [ ] Linking-graph inspection page (`graph.vm` equivalent).
+      Deferred: depends on the ported record-linking engine
+      (`lgraphs`/`candidates`/`ledges` tables, decision D3); a
+      manual-links graph over `REntity`/`Link` can be added later.
 
 ## Phase 3 — Exports
 
@@ -110,8 +161,9 @@ column as work proceeds; keep commits on `timelink-web-dev`.
 
 ## Phase 5 — Remaining pages & migration utility
 
-* [ ] Calendar/timeline page (`calendar.vm` equivalent).
-* [ ] Families page + family tab on person display.
+* [ ] ~~Calendar/timeline page~~ and ~~families page + family tab~~ —
+  moved up into Phase 2 (2026-10-16 owner decision: web interface
+  first).
 * [ ] Web editor for `.cli` sources (CodeMirror or Monaco in NiceGUI).
 * [ ] Legacy MHK migration utility: MySQL/MariaDB dump → timelink
       SQLite/Postgres (decision D2; basis `timelink/mhk/`), including
@@ -119,8 +171,16 @@ column as work proceeds; keep commits on `timelink-web-dev`.
 
 ## Cross-cutting
 
-* Entity comments feature (MHK `comments` table) — small, can slot
-  into any phase.
+* Entity comments feature (MHK `comments` table) — done 2026-10-16
+  (Comment model + form on display pages).
+* **Multi-user correctness (from Copilot PR review, 2026-10-20):**
+  project switching on the homepage mutates the process-wide app
+  wrapper and re-registers routes, so concurrent users can see each
+  other's project databases. Needs session-scoped project resolution
+  — architectural, before any multi-user deployment. Same class of
+  issue: `explore_page` keeps per-client input state on the shared
+  page instance. Linking-page occurrence expansions still render
+  eagerly (pagination/lazy loading pending).
 * i18n: MHK had pt/en bundles; decide scope for the new app.
 * Security: parameterized queries everywhere; keep MHK's "expert SQL"
   behind a role gate.

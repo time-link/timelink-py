@@ -3,7 +3,9 @@ from typing import Optional
 from fastapi.responses import RedirectResponse
 from timelink.web.models.user import User
 from passlib.hash import argon2
+from timelink.mhk.passwords import verify_mhk_password
 from timelink.web import timelink_web_utils
+from timelink.web.pages import github_login
 
 
 class Login:
@@ -33,9 +35,21 @@ class Login:
 
             with self.user_database.session() as session:
                 user = session.query(User).filter(User.nickname == username.value).first()
-                if user and argon2.verify(password.value, user.hashed_password):
+                if user is not None and getattr(user, 'disabled', False):
+                    ui.notify('This account is disabled', color='negative')
+                    return
+                password_ok = user is not None and user.hashed_password and argon2.verify(
+                    password.value, user.hashed_password)
+                if not password_ok and user is not None and user.hashed_password:
+                    # migrated MHK accounts keep their legacy hash until first login
+                    if verify_mhk_password(username.value, password.value, user.hashed_password):
+                        user.hashed_password = argon2.hash(password.value)
+                        session.commit()
+                        password_ok = True
+                if password_ok:
                     app.storage.user.update({
                         'username': user.name,
+                        'nickname': user.nickname,
                         'authenticated': True,
                         'is_admin': getattr(user, 'is_admin', False),
                         'user_id': user.id
@@ -65,6 +79,7 @@ class Login:
                 if user:
                     app.storage.user.update({
                         'username': user.name,
+                        'nickname': user.nickname,
                         'authenticated': True,
                         'is_admin': False,
                         'user_id': user.id
@@ -112,14 +127,15 @@ class Login:
                     ui.label("Google login coming soon!").classes('text-orange-500 text-center')
                     ui.button('OK', on_click=google_dialog.close).classes('mt-2 bg-orange-500 text-white')
                 with ui.row():
-                    with ui.button(
-                        on_click=github_dialog.open
-                    ).classes(
-                        'p-1 rounded-full bg-transparent hover:bg-gray-100 transition'
-                    ):
-                        ui.image(
-                            'https://github.githubassets.com/assets/GitHub-Mark-ea2971cee799.png'
-                        ).classes('w-12 rounded-full')
+                    if github_login.GITHUB_CLIENT_ID and github_login.GITHUB_CLIENT_SECRET:
+                        with ui.button(
+                            on_click=github_dialog.open
+                        ).classes(
+                            'p-1 rounded-full bg-transparent hover:bg-gray-100 transition'
+                        ):
+                            ui.image(
+                                'https://github.githubassets.com/assets/GitHub-Mark-ea2971cee799.png'
+                            ).classes('w-12 rounded-full')
                     with ui.button(
                         on_click=google_dialog.open
                     ).classes(

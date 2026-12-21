@@ -1,5 +1,6 @@
 import os
 import warnings
+from typing import List
 
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker, session
@@ -370,6 +371,59 @@ class UserDatabase:
 
         session.delete(user)
         session.commit()
+
+    def get_user_properties(self, user_id: int, session=None) -> List[UserProperty]:
+        """Get the properties of a user
+
+        Args:
+            user_id: the id of the user
+
+        Returns:
+            a list with the properties of the user
+
+        """
+        if session is None:
+            if self.current_session is None:
+                raise ValueError(
+                    "No session available."
+                    "Either pass a session or "
+                    "with db as session:"
+                )
+            else:
+                session = self.current_session
+
+        return session.scalars(
+            select(UserProperty).filter(UserProperty.user_id == user_id)
+        ).all()
+
+    def get_user_property(
+        self, user_id: int, property_name: str, session=None
+    ) -> UserProperty:
+        """Get a user property
+
+        Args:
+            user_id: the id of the user
+            property_name: the name of the property
+
+        Returns:
+            the property with the given name
+
+        """
+        if session is None:
+            if self.current_session is None:
+                raise ValueError(
+                    "No session available."
+                    "Either pass a session or "
+                    "with db as session:"
+                )
+            else:
+                session = self.current_session
+
+        return session.scalars(
+            select(UserProperty).filter(
+                UserProperty.user_id == user_id, UserProperty.name == property_name
+            )
+        ).first()
 
     def set_user_project_access(
         self, user_id: int, project_id: int, access_level: str, session=None

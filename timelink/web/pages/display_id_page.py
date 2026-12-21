@@ -1,11 +1,15 @@
 from timelink.web.pages import navbar
-from nicegui import ui
+from nicegui import ui, app
 from timelink.web import timelink_web_utils
 from timelink.api.models import Entity
+from timelink.api.models.rentity import REntity
 from timelink.api.schemas import EntityAttrRelSchema
+from timelink.linking import service as linking_service
 from timelink.web.models import Activity
+from timelink.web.models.activity import Comment
 from jinja2 import Environment, FileSystemLoader
 from pathlib import Path
+import html
 from timelink.kleio.utilities import format_timelink_date
 import asyncio
 
@@ -40,7 +44,8 @@ class DisplayIDPage:
                     "source": self._display_act,
                     "relation": self._display_act,
                     "attribute": self._display_act,
-                    "escritura": self._display_act
+                    "escritura": self._display_act,
+                    "rentity": self._display_rentity,
                 }
 
                 ui.add_body_html('''<style>
@@ -82,6 +87,81 @@ class DisplayIDPage:
                     ui.label('Could not load details for selected entity.').classes('text-red-500 font-semibold mt-4')
                     print(f"Could not load details for selected entity: {e}")
 
+        @ui.page('/idlist')
+        async def idlist_preview_page():
+            """IDList preview: batch-link the saved occurrence ids
+            (MHK rentity_preview.vm equivalent)."""
+            with navbar.header(responsive=False):
+                ui.page_title("IDList preview")
+
+                idlist = app.storage.user.get('idlist', [])
+                if not idlist:
+                    ui.label('The IDList is empty. Use "Save id" on an entity page.'
+                             ).classes('text-lg font-bold text-red-500')
+                    return
+
+                ui.label(f'{len(idlist)} saved ids:').classes('text-orange-500 text-lg font-bold')
+
+                with self.database.session() as session:
+                    entries = []
+                    for occ_id in idlist:
+                        entity = self.database.get_entity(occ_id, session=session)
+                        label = (
+                            f"{getattr(entity, 'name', occ_id)} ({occ_id})"
+                            if entity else f"missing ({occ_id})"
+                        )
+                        entries.append((occ_id, label, entity is not None))
+
+                checkbox_pairs = []
+                for occ_id, label, exists in entries:
+                    with ui.row().classes('items-center gap-2 w-full'):
+                        cb = ui.checkbox(label, value=exists).classes('text-xs')
+                        if exists:
+                            cb.set_value(True)
+                        checkbox_pairs.append((cb, occ_id, exists))
+
+                def empty_list():
+                    app.storage.user['idlist'] = []
+                    ui.navigate.to('/idlist')
+
+                def link_preview():
+                    selected = [occ_id for cb, occ_id, _ in checkbox_pairs if cb.value]
+                    target = target_input.value.strip()
+                    if target:
+                        # attach every selected occurrence to the target rid
+                        pairs = [(occ, target) for occ in selected]
+                    elif len(selected) >= 2:
+                        pairs = [(selected[0], selected[1])] + [
+                            (occ, None) for occ in selected[2:]
+                        ]
+                    else:
+                        ui.notify('Select at least two entries (or one plus a target rid).',
+                                  type='warning')
+                        return
+                    current_user = app.storage.user.get('nickname') or app.storage.user.get('username', 'guest')
+                    try:
+                        with self.database.session() as session:
+                            rentity = linking_service.same_as(
+                                pairs[0][0], pairs[0][1], current_user, session
+                            )
+                            rid = rentity.id if isinstance(rentity, REntity) else rentity
+                            for occ, _ in pairs[1:]:
+                                linking_service.same_as(occ, rid, current_user, session)
+                        app.storage.user['idlist'] = []
+                        ui.notify(f'Linked {len(pairs)} entries to {rid}.', type='positive')
+                        ui.navigate.to(f'/id/{rid}')
+                    except Exception as e:
+                        ui.notify(f'Could not link: {e}', type='negative')
+
+                with ui.row().classes('items-center gap-2 mt-4'):
+                    target_input = ui.input(
+                        placeholder='Target rid (optional; default: link among selected)'
+                    ).props('dense outlined').classes('w-96')
+                    ui.button('Make entries the same', on_click=link_preview
+                              ).props('dense unelevated color=positive')
+                    ui.button('Empty list', on_click=empty_list
+                              ).props('dense flat color=negative')
+
     def _display_person(self, entity: Entity):
         "Page to load details on an entity of type person."
 
@@ -110,6 +190,36 @@ class DisplayIDPage:
                 ui.label('inside:').classes('text-orange-500')
                 ui.label(entity.inside).on(
                     'click', lambda: ui.navigate.to(f'/id/{entity.inside}')).classes('highlight-cell')
+
+        # --- manual linking (MHK person_show.vm equivalent) ---
+        current_user = app.storage.user.get('nickname') or app.storage.user.get('username', 'guest')
+        with self.database.session() as link_session:
+            rid = linking_service.get_rid_for(entity.id, current_user, link_session)
+
+        if rid:
+            with ui.row().classes('items-center gap-1'):
+                ui.label('Full file (RID) :').classes('text-orange-500')
+                ui.label(rid).on('click', lambda: ui.navigate.to(f'/id/{rid}')
+                                 ).classes('highlight-cell text-blue-400')
+                ui.button('Unlink', on_click=lambda: self._unlink(entity.id)
+                          ).props('dense unelevated size=sm color=negative')
+
+        with ui.row().classes('items-center gap-1'):
+            link_input = ui.input(placeholder='Same as: occurrence id or RID',
+                                  validation={'required': lambda v: bool(v.strip())}
+                                  ).props('dense outlined').classes('w-72')
+            ui.button('Same as / Link',
+                      on_click=lambda: self._same_as(entity.id, link_input)
+                      ).props('dense unelevated color=positive')
+
+        def save_id():
+            idlist = app.storage.user.get('idlist', [])
+            if entity.id not in idlist:
+                idlist.append(entity.id)
+                app.storage.user['idlist'] = idlist
+            ui.notify(f'Saved {entity.id} to IDList ({len(idlist)} ids).', type='info')
+
+        ui.button('Save id', on_click=save_id).props('dense flat size=sm')
 
         parsed_attributes, parsed_relations_in, parsed_relations_out = timelink_web_utils.parse_entity_details(entity)
 
@@ -217,6 +327,253 @@ class DisplayIDPage:
                                     ui.space().classes("col-span-2 ml-1 mt-1 mb-1")
 
                                 first_card_rendered = True
+
+        self._render_comments(entity.id)
+
+    def _render_comments(self, entity_id: str):
+        """Comments section (MHK comments form equivalent).
+
+        Tolerant of databases without the comments table (older
+        projects) and of mock sessions in tests.
+        """
+        try:
+            with self.database.session() as session:
+                comments = (
+                    session.query(Comment)
+                    .filter(Comment.entity_id == entity_id)
+                    .order_by(Comment.created)
+                    .all()
+                )
+        except Exception as e:
+            print(f"Could not load comments for {entity_id}: {e}")
+            return
+
+        with ui.card().tight().classes('w-full bg-gray-50 p-4'):
+            ui.label('Comments').classes('text-orange-500 text-lg font-bold')
+            for comment in comments:
+                with ui.row().classes('w-full items-start gap-2'):
+                    ui.icon('chat').classes('text-gray-400 mt-1')
+                    with ui.column().classes('gap-0'):
+                        ui.label(
+                            f"{comment.user_name} ({comment.created:%Y-%m-%d %H:%M})"
+                        ).classes('text-xs italic text-gray-500')
+                        ui.label(comment.text).classes('text-sm')
+
+            def send_comment():
+                text = comment_input.value.strip()
+                if not text:
+                    ui.notify('Write a comment first.', type='warning')
+                    return
+                current_user = app.storage.user.get('nickname') or app.storage.user.get('username', 'guest')
+                try:
+                    with self.database.session() as session:
+                        session.add(Comment(entity_id=entity_id,
+                                            user_name=current_user, text=text))
+                        session.commit()
+                    ui.notify('Comment saved.', type='positive')
+                    ui.navigate.to(f'/id/{entity_id}')
+                except Exception as e:
+                    ui.notify(f'Could not save comment: {e}', type='negative')
+
+            with ui.row().classes('w-full items-center gap-2 mt-2'):
+                comment_input = ui.textarea(placeholder='Leave a comment…'
+                                            ).props('dense outlined').classes('w-full')
+                ui.button('Send', on_click=send_comment
+                          ).props('dense unelevated color=positive')
+
+    def _same_as(self, entity_id: str, link_input):
+        """Link this occurrence to another occurrence or an existing RID."""
+        target = (link_input.value or '').strip()
+        if not target:
+            ui.notify('Provide an occurrence id or a RID to link to.', type='warning')
+            return
+        current_user = app.storage.user.get('nickname') or app.storage.user.get('username', 'guest')
+        try:
+            with self.database.session() as session:
+                rentity = linking_service.same_as(entity_id, target, current_user, session)
+                rid = rentity.id if isinstance(rentity, REntity) else rentity
+            ui.notify(f'Linked {entity_id} to {rid}.', type='positive')
+            ui.navigate.to(f'/id/{rid}')
+        except Exception as e:
+            ui.notify(f'Could not link: {e}', type='negative')
+
+    def _unlink(self, entity_id: str):
+        """Remove the current user's link between this occurrence and its RID."""
+        current_user = app.storage.user.get('nickname') or app.storage.user.get('username', 'guest')
+        try:
+            with self.database.session() as session:
+                rid = linking_service.unlink_occurrence(entity_id, current_user, session)
+            if rid:
+                ui.notify(f'Unlinked {entity_id} from {rid}.', type='positive')
+            else:
+                ui.notify(f'{entity_id} was not linked.', type='warning')
+            ui.navigate.to(f'/id/{entity_id}')
+        except Exception as e:
+            ui.notify(f'Could not unlink: {e}', type='negative')
+
+    def _make_selected_same(self, rid: str, checkbox_pairs):
+        """Batch-link all checked occurrences under this real entity."""
+        selected = [occ_id for cb, occ_id in checkbox_pairs if cb.value]
+        if len(selected) < 2:
+            ui.notify('Select at least two entries.', type='warning')
+            return
+        current_user = app.storage.user.get('nickname') or app.storage.user.get('username', 'guest')
+        try:
+            with self.database.session() as session:
+                for occ in selected[1:]:
+                    linking_service.same_as(occ, rid, current_user, session)
+            ui.notify(f'Made {len(selected)} entries the same ({rid}).', type='positive')
+            ui.navigate.to(f'/id/{rid}')
+        except Exception as e:
+            ui.notify(f'Could not link selected entries: {e}', type='negative')
+
+    def _display_rentity(self, entity: REntity):
+        "Real entity display (MHK rperson_show.vm equivalent)."
+
+        ui.page_title(f"Real entity {entity.id}")
+
+        with ui.row():
+            ui.label(entity.description or entity.id
+                     ).classes('text-xl font-bold')
+            ui.label(f"id: {entity.id}").classes('text-xl font-bold text-orange-500')
+
+        with ui.row().classes('items-center gap-1'):
+            ui.label('user:').classes('text-orange-500')
+            ui.label(entity.user).classes('mr-3 text-blue-400')
+            ui.label('status:').classes('text-orange-500')
+            ui.label(str(entity.status)).classes('mr-3 text-blue-400')
+            ui.label('occurrences:').classes('text-orange-500')
+            ui.label(str(len(entity.links))).classes('text-blue-400')
+            if getattr(entity, 'obs', None):
+                ui.label('obs:').classes('text-orange-500')
+                ui.label(entity.obs).classes('text-blue-400')
+
+        with self.database.session() as session:
+            occurrences = linking_service.rperson_occurrences(entity.id, session)
+            occ_ids = {occ.id for occ in occurrences}
+            current_user = app.storage.user.get('nickname') or app.storage.user.get('username', 'guest')
+            safe = {
+                occ_id: linking_service.get_rid_for(occ_id, current_user, session)
+                for occ_id in occ_ids
+            }
+            # acts containing the linked occurrences
+            act_ids, related = [], []
+            for occ in occurrences:
+                if getattr(occ, 'inside', None) and occ.inside not in act_ids:
+                    act_ids.append(occ.inside)
+                _, rels_in, rels_out = timelink_web_utils.parse_entity_details(occ)
+                for rel in rels_in:
+                    if rel["origin"] not in occ_ids and rel["origin"] not in related:
+                        related.append(rel["origin"])
+                for rel in rels_out:
+                    if rel["destination"] not in occ_ids and rel["destination"] not in related:
+                        related.append(rel["destination"])
+            related_entities = [
+                e for e in (session.get(Entity, rid) for rid in related) if e is not None
+            ]
+
+        with ui.card().tight().classes("w-full bg-gray-50"):
+            with ui.tabs() as tabs:
+                info_tab = ui.tab('r_info', label='Real Person Info')
+                acts_tab = ui.tab('r_acts', label='All the Acts')
+                related_tab = ui.tab('r_related', label='Related Persons')
+                id_tab = ui.tab('r_id', label='Identifications')
+            with ui.tab_panels(tabs, value=info_tab).classes('w-full bg-gray-50'):
+                with ui.tab_panel(info_tab):
+                    ui.markdown(
+                        'Merged view of all linked occurrences — the '
+                        '"reconstructed biography" (one row per act participation).'
+                    ).classes('text-xs italic text-gray-500')
+                    for occ in occurrences:
+                        self._render_occurrence_row(occ)
+                with ui.tab_panel(acts_tab):
+                    ui.label(
+                        f'{len(act_ids)} acts mention the linked occurrences.'
+                    ).classes('text-xs italic text-gray-500')
+                    for act_id in act_ids:
+                        with ui.row().classes('items-center gap-2 w-full'):
+                            ui.icon('description').classes('text-gray-400')
+                            ui.label(act_id).on(
+                                'click', lambda _, id=act_id: ui.navigate.to(f'/id/{id}')
+                            ).classes('highlight-cell cursor-pointer')
+                with ui.tab_panel(related_tab):
+                    ui.label(
+                        f'{len(related_entities)} persons related to the linked occurrences.'
+                    ).classes('text-xs italic text-gray-500')
+                    for rel_entity in related_entities:
+                        with ui.row().classes('items-center gap-2 w-full'):
+                            ui.icon('person').classes('text-gray-400')
+                            ui.label(
+                                f"{getattr(rel_entity, 'name', rel_entity.id)} ({rel_entity.id})"
+                            ).on(
+                                'click', lambda _, id=rel_entity.id: ui.navigate.to(f'/id/{id}')
+                            ).classes('highlight-cell cursor-pointer')
+                with ui.tab_panel(id_tab):
+                    self._render_identifications(entity, occurrences, safe)
+
+        self._render_comments(entity.id)
+
+    def _render_occurrence_row(self, occ: Entity):
+        """One occurrence's participations: date | occurrence | attributes | relations."""
+        parsed_attributes, rels_in, rels_out = timelink_web_utils.parse_entity_details(occ)
+        with ui.card().tight().classes(
+            "w-full border-0 border-b border-gray-300 rounded-none shadow-none bg-gray-50"
+        ):
+            with ui.row().classes('w-full items-start gap-6 text-xs'):
+                ui.label(getattr(occ, 'name', occ.id)).on(
+                    'click', lambda _, id=occ.id: ui.navigate.to(f'/id/{id}')
+                ).classes('highlight-cell cursor-pointer font-bold')
+                with ui.column().classes('col-span-1'):
+                    for date, pairs in sorted(parsed_attributes.items()):
+                        with ui.row().classes('no-wrap'):
+                            ui.label(format_timelink_date(date)).classes('text-blue-600 font-bold')
+                            for entry in pairs:
+                                with ui.row().classes('no-wrap'):
+                                    ui.label(f"{entry.the_type}: {entry.the_value}")
+                with ui.column().classes('col-span-1'):
+                    for rel in rels_in:
+                        with ui.row().classes('no-wrap'):
+                            ui.label(f"tem como {rel['the_value']} : {rel['org_name']}").on(
+                                'click', lambda _, id=rel['origin']: ui.navigate.to(f'/id/{id}')
+                            ).classes('highlight-cell cursor-pointer')
+                    for rel in rels_out:
+                        if rel["the_type"] in self.accepted_relations:
+                            with ui.row().classes('no-wrap'):
+                                ui.label(f"{rel['the_value']} : {rel['dest_name']}").on(
+                                    'click', lambda _, id=rel['destination']: ui.navigate.to(f'/id/{id}')
+                                ).classes('highlight-cell cursor-pointer')
+
+    def _render_identifications(self, entity: REntity, occurrences, safe=None):
+        """Checkbox list of linked occurrences + batch same-as (MHK
+        rperson_identification.vm equivalent). safe maps occurrence id
+        to the rid linked for the *current* user (the "Safe Rid" column)."""
+        ui.label(
+            f"* Users that identified this person=[{entity.user}]"
+        ).classes('text-xs italic text-gray-500')
+
+        safe = safe or {}
+        checkbox_pairs = []
+        for occ in occurrences:
+            with ui.row().classes('items-center gap-2 w-full'):
+                cb = ui.checkbox(
+                    f"{getattr(occ, 'name', occ.id)} ({occ.id})", value=False
+                ).classes('text-xs')
+                checkbox_pairs.append((cb, occ.id))
+                if safe.get(occ.id):
+                    ui.label(f'safe: {safe[occ.id]}').classes(
+                        'text-xs italic text-green-700'
+                    )
+
+        with ui.row():
+            ui.button('Select all',
+                      on_click=lambda: [cb.set_value(True) for cb, _ in checkbox_pairs]
+                      ).props('dense flat')
+            ui.button('Unselect all',
+                      on_click=lambda: [cb.set_value(False) for cb, _ in checkbox_pairs]
+                      ).props('dense flat')
+            ui.button('Make selected entries the same',
+                      on_click=lambda: self._make_selected_same(entity.id, checkbox_pairs)
+                      ).props('dense unelevated color=positive')
 
     def _display_geoentity(self, entity: Entity):
         "Page to load details on an entity of type person."
@@ -386,7 +743,10 @@ class DisplayIDPage:
 
         act_dict = EntityAttrRelSchema.model_validate(entity).model_dump(exclude=['rels_in'])
 
-        entity_string = f"<strong>{act_dict['groupname']}</strong>$ {entity.the_type}"
+        entity_string = (
+            f"<strong>{html.escape(str(act_dict['groupname']))}</strong>"
+            f"$ {html.escape(str(entity.the_type))}"
+        )
 
         obs = ""
 
@@ -439,16 +799,16 @@ class DisplayIDPage:
                 return ""
 
             # Base entity string
-            entity_string = level_indent + "<strong>" + group + "</strong>$ "
+            entity_string = level_indent + "<strong>" + html.escape(str(group)) + "</strong>$ "
 
             if group in {"fonte", "lista", "geodesc", "bap"}:
                 inside_link = timelink_web_utils.highlight_link("/id/" + extra["inside"], extra["inside"])
                 id_link = timelink_web_utils.highlight_link("/id/" + eid, extra["id"])
 
                 entity_string += (
-                    eid +
-                    "/<span class=\"title-definition\">date</span>=" + extra["date"] + " " +
-                    "/<span class=\"title-definition\">type</span>=" + extra["type"] + " " +
+                    html.escape(str(eid)) +
+                    "/<span class=\"title-definition\">date</span>=" + html.escape(str(extra["date"])) + " " +
+                    "/<span class=\"title-definition\">type</span>=" + html.escape(str(extra["type"])) + " " +
                     "/inside=" + inside_link + " " +
                     "/id=" + id_link + " "
                 )
@@ -458,10 +818,10 @@ class DisplayIDPage:
                 date_str = format_timelink_date(extra["date"])
 
                 entity_string += (
-                    " " + extra["type"] +
-                    " / " + extra["value"] +
+                    " " + html.escape(str(extra["type"])) +
+                    " / " + html.escape(str(extra["value"])) +
                     " / " + dest_link +
-                    " / " + date_str + " "
+                    " / " + html.escape(str(date_str)) + " "
                 )
 
             elif group in {"ls", "atr"}:
@@ -475,7 +835,7 @@ class DisplayIDPage:
                 )
                 date_str = format_timelink_date(extra["date"])
 
-                entity_string += " " + attr_link + " / " + person_link + " / " + date_str + " "
+                entity_string += " " + attr_link + " / " + person_link + " / " + html.escape(str(date_str)) + " "
 
                 if "obs" in extra:
                     entity_string += timelink_web_utils.format_obs(extra["obs"], ent_dict["level"])
@@ -486,7 +846,7 @@ class DisplayIDPage:
 
                 entity_string += (
                     name_link +
-                    " /<span class=\"title-definition\">type</span>=" + extra["type"] + " " +
+                    " /<span class=\"title-definition\">type</span>=" + html.escape(str(extra["type"])) + " " +
                     "/id=" + id_link + " "
                 )
 
@@ -497,7 +857,7 @@ class DisplayIDPage:
                 if "sex" in extra:
                     entity_string += (
                         name_link +
-                        " /<span class=\"title-definition\">sex</span>=" + extra["sex"] + " " +
+                        " /<span class=\"title-definition\">sex</span>=" + html.escape(str(extra["sex"])) + " " +
                         "/id=" + id_link + " "
                     )
                 else:

@@ -4,9 +4,11 @@
 # pyright: reportAttributeAccessIssue=false
 
 from typing import List
+
 import pandas as pd
-from sqlalchemy.sql import select
 from sqlalchemy.orm import Session
+from sqlalchemy.sql import select
+
 from timelink.api.database import TimelinkDatabase
 from timelink.api.models.entity import Entity
 
@@ -25,52 +27,31 @@ def entities_with_attribute(
     session: Session | None = None,
     sql_echo=False,
 ):
-    """Generate a pandas dataframe with entities with a given attribute
+    """Generate a pandas DataFrame of entities filtered by attributes.
 
     Args:
-        the_type    : type of attribute, can have SQL wildcards, string, or list
-        the_value   : if present, limit to this value, can be SQL wildcard,
-        entity_type : if present, limit to this entity type, string
-        column_name : if present, use this name for the attribute column, otherwise use the_type
-                      usefull when the_type is a list
-        name_like   : if present, limit to this name, can have SQL wildcards
-        show_elements: List of entity elements to add to the dataframe
-        dates_in    : (after,before) if present only between those dates (exclusive)
-        filter_by   : list of ids, limit to these entities
-        more_attributes: add more attributes if available
-        db          : A TimelinkDatabase object
-        session     : A SQLAlchemy session, if None will use db.session()
-        sql_echo    : if True echo the sql generated
+        the_type: Attribute type (string, SQL wildcard, or list of types).
+        the_value: Optional value filter (string, SQL wildcard, or list of strings).
+        column_name: Optional column name to use for the attribute values.
+        entity_type: Entity model to query (default "entity").
+        show_elements: Entity columns to include in the result.
+        dates_in: Tuple ``(after, before)`` to constrain attribute dates (exclusive).
+        name_like: Optional SQL LIKE filter on the entity name.
+        filter_by: List of entity ids to include even if attributes are missing.
+        more_attributes: Additional attribute types to join into the result.
+        db: TimelinkDatabase instance (required if session is not provided).
+        session: SQLAlchemy session; if omitted, one is created from ``db``.
+        sql_echo: When True, echo the generated SQL statements.
 
-    Example:
-        # name, sex and function of people living in the same place
-
-        neighbors = entities_with_attribute(
-                                entity_type="person",
-                                show_elements=["groupname","names","sex"],
-                                the_type='residencia',
-                                the_value="soure"
-                                column_name="local", # use this istead of "residencia"
-                                more_attributes=["profissao"]
-                                db=dbsystem,
-                                )
-
-    Ideas:
-        Add :
-            the_value_in: (list of values)
-            the_value_between_inc (min, max, get >=min and <= max)
-            the_value_between_exc (min, max, get >min and < max)
-
-
+    Returns:
+        pandas.DataFrame or None when no rows match. Result columns include the requested
+        entity fields plus attribute value, date, observation, type, line, level,
+        attr_id, groupname, and any available extra_info entries.
     """
     # We try to use an existing connection and table introspection
     # to avoid extra parameters and going to database too much
     if db is None:
-        raise (
-            Exception(
-                "db: TimelinkDatabase required. Must create  to set up a database connection"
-            )
-        )
+        raise (Exception("db: TimelinkDatabase required. Must create  to set up a database connection"))
 
     mysession: Session
     if session is None:
@@ -91,6 +72,7 @@ def entities_with_attribute(
     line_column_name = f"{column_name}.line"
     level_column_name = f"{column_name}.level"
     atr_id_column_name = f"{column_name}.attr_id"
+    atr_group_column_name = f"{column_name}.groupname"
     attribute_extra_info_column_name = f"{column_name}.extra_info"
 
     entity_types = db.get_models_ids()
@@ -129,8 +111,9 @@ def entities_with_attribute(
             attr.c.the_type.label(type_column_name),
             attr.c.the_value.label(column_name),
             attr.c.the_date.label(date_column_name),
-            attr.c.the_line.label(line_column_name),
-            attr.c.the_level.label(level_column_name),
+            attr.c.a_the_line.label(line_column_name),
+            attr.c.a_the_level.label(level_column_name),
+            attr.c.a_groupname.label(atr_group_column_name),
             attr.c.aobs.label(obs_column_name),
             attr.c.a_extra_info.label(attribute_extra_info_column_name),
         ]
@@ -149,16 +132,14 @@ def entities_with_attribute(
         #  may contain ids that are not in the attribute table
         #  we need to add them to the final dataframe
         filter_by_sql = (
-            select(entity_model)   # type: ignore
+            select(entity_model)  # type: ignore
             .with_only_columns(*more_info_cols, maintain_column_froms=True)
             .where(entity_model.id.in_(filter_by))  # type: ignore
         )
         with mysession as session:
             filtered_by_rows = session.execute(filter_by_sql)
             col_names = filter_by_sql.selected_columns.keys()
-            filtered_df = pd.DataFrame.from_records(
-                filtered_by_rows, index=["id"], columns=col_names
-            )
+            filtered_df = pd.DataFrame.from_records(filtered_by_rows, index=["id"], columns=col_names)
 
         stmt = (
             (select(entity_model).where(entity_id_col.in_(filter_by)))
@@ -199,12 +180,14 @@ def entities_with_attribute(
         print(f"Query for {the_type}:\n", stmt)
 
     with mysession as session:
-        records = session.execute(stmt)
-        col_names = stmt.selected_columns.keys()
-        df = pd.DataFrame.from_records(records, index=["id"], columns=col_names)
-        if df.iloc[0].count() == 0:
+        # materialize before DataFrame construction: from_records on an
+        # empty Result builds a phantom all-NaN row from the index argument
+        records = session.execute(stmt).fetchall()
+        col_names = list(stmt.selected_columns.keys())
+        df = pd.DataFrame(records, columns=col_names).set_index("id")
+        if df.empty or df.iloc[0].count() == 0:
             return None  # nothing found we return None
-        # Check for extra info
+        # Check for extra info.
         extra_info_edits = []
         for row_number, (_, row) in enumerate(df.iterrows()):
             # Perform operations using row_number, index, and row
@@ -266,23 +249,24 @@ def entities_with_attribute(
             date_column_name = f"{column_name}.date"
             obs_column_name = f"{column_name}.obs"
             extra_info_column_name = f"{column_name}.extra_info"
-            stmt = select(
-                attr.c.entity.label("id"),
-                attr.c.the_value.label(column_name),
-                attr.c.the_date.label(date_column_name),
-                attr.c.aobs.label(obs_column_name),
-                attr.c.a_extra_info.label(extra_info_column_name),
-            ).where(attr.c.the_type == mcol
-                    ).where(attr.c.entity.in_(df.index))
+            stmt = (
+                select(
+                    attr.c.entity.label("id"),
+                    attr.c.the_value.label(column_name),
+                    attr.c.the_date.label(date_column_name),
+                    attr.c.aobs.label(obs_column_name),
+                    attr.c.a_extra_info.label(extra_info_column_name),
+                )
+                .where(attr.c.the_type == mcol)
+                .where(attr.c.entity.in_(df.index))
+            )
             # col_names = stmt.columns.keys()
 
             with mysession as session:
                 records = session.execute(stmt)
                 col_names = stmt.selected_columns.keys()
 
-                df2 = pd.DataFrame.from_records(
-                    records, index=["id"], columns=col_names
-                )
+                df2 = pd.DataFrame.from_records(records, index=["id"], columns=col_names)
                 if df2.iloc[0].count() > 0:
                     extra_info_edits = []
                     for row_number, (_, row) in enumerate(df2.iterrows()):
@@ -310,7 +294,7 @@ def entities_with_attribute(
             if sql_echo:
                 print(f"Query for more_attributes={mcol}:\n", stmt)
 
-            if df2.iloc[0].count() == 0:
+            if df2.empty or df2.iloc[0].count() == 0:
                 df[mcol] = None  # nothing found we set the column to nulls
             else:
                 df = df.join(df2)

@@ -67,7 +67,7 @@ class Attribute(Entity):
         )
         return kleio
 
-    def to_markdownn(self, **kwargs):
+    def to_markdown(self, **kwargs):
         """Convert the attribute to a markdown representation."""
         return (
             f"**Type:** {self.the_type}\n"

@@ -1,10 +1,14 @@
 import os
+
 import pandas
+
 import timelink
-from timelink.api.database import TimelinkDatabase
-from timelink.api.database import is_valid_postgres_db_name
-from timelink.api.database import get_postgres_dbnames
-from timelink.api.database import get_sqlite_databases
+from timelink.api.database import (
+    TimelinkDatabase,
+    get_postgres_dbnames,
+    get_sqlite_databases,
+    is_valid_postgres_db_name,
+)
 from timelink.kleio.kleio_server import KleioServer
 
 
@@ -134,6 +138,12 @@ class TimelinkNotebook:
             **extra_args,
         )
         self.kleio_server = self.db.get_kleio_server()
+        # Opening a project interactively is the meaningful "I am using
+        # this project" event — feed the machine registry (guarded inside:
+        # temp/test paths and TIMELINK_AUTO_REGISTER=0 skip it; never raises)
+        from timelink.api.projects import maybe_register_project
+
+        maybe_register_project(self.project_home)
 
     def __repr__(self):
         return (
@@ -190,17 +200,22 @@ class TimelinkNotebook:
             else:
                 info_dict["Kleio server token"] = kserver.get_token()[:5] + "..."
 
-            info_dict.update({
-                "Kleio server URL": kserver.get_url(),
-                "Kleio server home": kserver.get_kleio_home(),
-            })
+            info_dict.update(
+                {
+                    "Kleio server URL": kserver.get_url(),
+                    "Kleio server home": kserver.get_kleio_home(),
+                }
+            )
             if kserver.container is not None:
                 info_dict["Kleio server container"] = kserver.container.name
-            info_dict["Kleio version requested"] = self.kleio_version
-            labels = kserver.container.labels
-            build = labels.get("BUILD", "")
-            version = labels.get("VERSION", "")
-            build_date = labels.get("BUILD_DATE", "")
+                info_dict["Kleio version requested"] = self.kleio_version
+                labels = kserver.container.labels
+                build = labels.get("BUILD", "")
+                version = labels.get("VERSION", "")
+                build_date = labels.get("BUILD_DATE", "")
+                info_dict["Kleio server container status"] = kserver.container.status
+            if kserver is not None and kserver.container is None:
+                version, build, build_date = kserver.get_version_info()
             if version != "":
                 info_dict["Kleio server version"] = f"{version}.{build} ({build_date})"
         if self.db_type == "sqlite":
@@ -210,14 +225,16 @@ class TimelinkNotebook:
                 info_dict["Postgres password"] = self.db.db_pwd
             else:
                 info_dict["Postgres password"] = "..."
-            info_dict.update({
-                "Postgres image": self.postgres_image,
-                "Postgres version": self.postgres_version,
-                "Postgres user": self.db.db_user,
-            })
+            info_dict.update(
+                {
+                    "Postgres image": self.postgres_image,
+                    "Postgres version": self.postgres_version,
+                    "Postgres user": self.db.db_user,
+                }
+            )
         db_version = self.db.get_database_version()
         if db_version is None:
-            db_version = 'Not versioned with Alembic'
+            db_version = "Not versioned with Alembic"
         info_dict["Database version"] = db_version
         return info_dict
 
@@ -269,9 +286,7 @@ class TimelinkNotebook:
             ifiles_df = pandas.DataFrame(ifiles)
             # convert the column "status" to the enum value
             ifiles_df["status"] = ifiles_df["status"].apply(lambda x: x.value)
-            ifiles_df["import_status"] = ifiles_df["import_status"].apply(
-                lambda x: x.value
-            )
+            ifiles_df["import_status"] = ifiles_df["import_status"].apply(lambda x: x.value)
             # convert the column "import_errors" to int with NA as 0
             # https://stackoverflow.com/questions/21287624/convert-pandas-column-containing-nans-to-dtype-int
             ifiles_df["import_errors"] = ifiles_df["import_errors"].astype("Int64").fillna(0)
@@ -325,9 +340,7 @@ class TimelinkNotebook:
         else:
             return []
 
-    def get_import_rpt(
-        self, file_spec: pandas.DataFrame | str, rows=None, match_path=False, **kwargs
-    ):
+    def get_import_rpt(self, file_spec: pandas.DataFrame | str, rows=None, match_path=False, **kwargs):
         """Show the import report for a given file specification
 
         Args:
@@ -370,16 +383,11 @@ class TimelinkNotebook:
         rpt = ""
         if isinstance(file_spec, pandas.DataFrame):
             if rows is None:
-                raise ValueError(
-                    "The 'rows' argument must be present "
-                    "if the file_spec is a DataFrame"
-                )
+                raise ValueError("The 'rows' argument must be present " "if the file_spec is a DataFrame")
             elif type(rows) is not list:
                 rows = [rows]
             if len(rows) == 0:
-                raise ValueError(
-                    "The 'rows' argument must be a non-empty list, or an integer"
-                )
+                raise ValueError("The 'rows' argument must be a non-empty list, or an integer")
 
             paths = self.get_file_paths(file_spec, rows, "rpt_url")
             for file in paths:

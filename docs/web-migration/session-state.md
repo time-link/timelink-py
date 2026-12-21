@@ -1,8 +1,8 @@
 # Session state / handoff
 
-Last updated: 2026-10-27 (accuracy fixes; consolidation session was
-2026-10-16). Read this together with [README.md](README.md) and
-[roadmap.md](roadmap.md).
+Last updated: 2026-12-21 (origin/main re-merged into `timelink-web-dev`;
+D5–D7 decisions recorded 2026-10-27; consolidation 2026-10-16). Read
+this together with [README.md](README.md) and [roadmap.md](roadmap.md).
 
 ## Repos and paths
 
@@ -15,9 +15,18 @@ Last updated: 2026-10-27 (accuracy fixes; consolidation session was
 
 ## Branch state at handoff
 
-`timelink-web-dev` — **pushed to origin** (2026-10-16, later commits
-too), clean tree. Commits on top of the merged history (as of
-2026-10-27 — check `git log` for later ones):
+**2026-12-21: origin/main re-merged into `timelink-web-dev`.** By this
+date `main` had absorbed the web-migration work and moved far ahead
+(211 commits: Phase 1 hygiene done, `timelink/web` consolidated as the
+only app stack, `timelink/linking/service.py` + linking page, entity
+display with manual linking loop, IDList batch mechanism, comments,
+`timelink/mcp` package). The only content unique to
+`timelink-web-dev` was the **D5–D7 decisions commit** (`29b26df`,
+2026-10-27), now preserved by this merge. After this merge is pushed,
+open a PR of `timelink-web-dev` → `main` so the decisions docs land on
+main, then continue development on main.
+
+Earlier branch history (all on origin):
 
 1. `0e3dc14` — merge `main` into `timelink-web-dev` (from
    `test-gsilva-web-merge` @ 5b996e5; only conflict was `.gitignore`)
@@ -28,6 +37,7 @@ too), clean tree. Commits on top of the merged history (as of
 4. `23efcbf` — add this session-state handoff document
 5. `b180bba` — add UX walkthrough of the live MHK instance (19
    screenshots)
+6. `29b26df` — record decisions D5–D7 (branch-only, 2026-10-27)
 
 ## Environment changes made this session
 
@@ -55,10 +65,22 @@ too), clean tree. Commits on top of the merged history (as of
 
 0. ~~Push `timelink-web-dev` to origin~~ done 2026-10-16 (later
    commits pushed too — see git log).
-1. Phase 1 hygiene (roadmap): configurable secrets, gate SQL console,
-   reconcile duplicate `timelink/app/` vs `timelink/web/` stacks,
-   salvage `webapp_settings.py` from `test-jrc-web-merge`, CI.
-2. Phase 2 linking workstream: `timelink/linking/` package per
+1. ~~Phase 1 hygiene~~ done 2026-10-16 (later session): flaky tests
+   hardened (`kleio_retry`), secrets configurable
+   (`TIMELINK_STORAGE_SECRET`, `TIMELINK_ADMIN_PASSWORD`,
+   `GITHUB_CLIENT_ID`/`GITHUB_CLIENT_SECRET`; committed GitHub OAuth
+   secret invalidated by removal), SQL console gated to admins,
+   `timelink/app/` deleted with live assets salvaged into
+   `timelink/web/` (REST API at `/api`, templates, user-property
+   methods), `webapp_settings.py` salvaged. Remaining Phase 1 items:
+   CI, branch cleanup, side-branch review.
+   Env note: `/api` is exempt from the login redirect and has **no
+   auth** yet (the old JWT code was a stub) — add token auth before
+   any public deployment.
+2. Phase 2 web-interface workstream (owner decision 2026-10-16:
+   build the web interface first, then record linking, then GEDCOM —
+   see roadmap Phase 2/2b): entity display pages, sources pipeline,
+   explore/calendar/families, /api auth. Then `timelink/linking/` package per
    [record-linking-port.md](record-linking-port.md), then web linking
    page — build against the captured UX in
    [mhk-ux-walkthrough.md](mhk-ux-walkthrough.md).

@@ -1,6 +1,7 @@
 """ Main class for the Timelink web application. """
 
 import os
+import secrets
 from pathlib import Path
 from dotenv import load_dotenv
 import docker
@@ -10,7 +11,7 @@ import timelink
 from timelink.api.database import TimelinkDatabase, get_postgres_dbnames, get_sqlite_databases
 from timelink.web.models.user_database import UserDatabase
 from timelink.web.models.project import Project
-from timelink.web.models.activity import Activity, ActivityBase
+from timelink.web.models.activity import Activity, ActivityBase, Comment
 from timelink.web.models.user import User
 from timelink.api.models import Entity
 from timelink.api.schemas import EntityAttrRelSchema
@@ -158,6 +159,15 @@ class TimelinkWebApp:
             for entity in entities:
                 mr_schema = EntityAttrRelSchema.model_validate(entity)
                 mr_schema_dump = mr_schema.model_dump()
+                # EntityAttrRelSchema does not carry the entity's own
+                # name/description; include them for the searchable text.
+                # Only real columns are read — e.g. Entity.description is
+                # a property that must not be triggered here.
+                columns = entity.__mapper__.columns.keys()
+                if 'name' in columns:
+                    mr_schema_dump['name'] = entity.name
+                if 'description' in columns:
+                    mr_schema_dump['description'] = entity.description
                 solr_doc_list.append(self.solr_manager.entity_to_solr_doc(mr_schema_dump))
 
             self.solr_manager.solr_client.add(solr_doc_list, commit=True)
@@ -213,17 +223,25 @@ class TimelinkWebApp:
             email="guest_demo_user@timelink.com"
         )
 
+        admin_password = os.environ.get("TIMELINK_ADMIN_PASSWORD")
+        if not admin_password:
+            admin_password = secrets.token_urlsafe(12)
+            print("TIMELINK_ADMIN_PASSWORD not set; generated a one-time "
+                  f"password for the admin user: {admin_password}")
+
         admin_user = User(
             name="Admin Superuser",
             nickname="admin",
             email="admin_user@timelink.com",
-            hashed_password=argon2.hash("adminpass"),
+            hashed_password=argon2.hash(admin_password),
             is_admin=True
         )
 
         if self.users_db_type == "sqlite":
             if self.sqlite_dir is None:
-                self.sqlite_dir = os.path.join(self.timelink_home, "database\\sqlite")
+                # per the timelink-home layout: the users+projects database
+                # lives under system/database/sqlite of a multi-project home
+                self.sqlite_dir = os.path.join(self.timelink_home, "system", "database", "sqlite")
             if not os.path.exists(self.sqlite_dir):
                 os.makedirs(self.sqlite_dir)
             self.users_db = UserDatabase(
@@ -266,10 +284,14 @@ class TimelinkWebApp:
 
             # Check if tables exist here.
             tables = db.db_table_names()
+            new_tables = []
             if "activity" not in tables:
-                print("No Activity table found in the database - creating...")
-                ActivityBase.metadata.create_all(bind=db.engine, tables=[Activity.__table__])
-                print("Done!")
+                new_tables.append(Activity.__table__)
+            if "comments" not in tables:
+                new_tables.append(Comment.__table__)
+            if new_tables:
+                print(f"Creating tables in the project database: {[t.name for t in new_tables]}")
+                ActivityBase.metadata.create_all(bind=db.engine, tables=new_tables)
 
             db.set_kleio_server(self.kleio_server)
             return db
@@ -296,10 +318,14 @@ class TimelinkWebApp:
             # Check if tables exist here.
             tables = db.db_table_names()
 
+            new_tables = []
             if "activity" not in tables:
-                print("No Activity table found in the database - creating...")
-                ActivityBase.metadata.create_all(bind=db.engine, tables=[Activity.__table__])
-                print("Done!")
+                new_tables.append(Activity.__table__)
+            if "comments" not in tables:
+                new_tables.append(Comment.__table__)
+            if new_tables:
+                print(f"Creating tables in the project database: {[t.name for t in new_tables]}")
+                ActivityBase.metadata.create_all(bind=db.engine, tables=new_tables)
 
             # Attach the Kleio server for that project - TODO : it should be the project's kleio url
             db.set_kleio_server(self.kleio_server)

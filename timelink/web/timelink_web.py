@@ -1,9 +1,11 @@
 from nicegui import ui, app
 from timelink.web import timelink_web_utils
+import os
+import secrets
 import sys
 from pathlib import Path
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from fastapi.responses import RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 
@@ -24,6 +26,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
             if request.url.path in {'/admin/'}:
                 if not app.storage.user.get("is_admin", False):
                     return RedirectResponse("/")
+            if request.url.path.startswith('/api'):
+                # API callers get a 401, not a login-page redirect
+                return JSONResponse({'detail': 'Not authenticated'}, status_code=401)
             if (
                 request.url.path not in {'/login', '/register', '/github/login', '/github/callback'} and not
                 request.url.path.startswith('/_nicegui')
@@ -44,6 +49,10 @@ async def initial_setup():
         job_scheduler=job_scheduler,
         database_type=database_type
     )
+    app.state.webapp = timelink_app_settings
+
+    from timelink.web.api import router as api_router
+    app.include_router(api_router, prefix="/api")
 
     login.Login(timelink_app=timelink_app_settings)
     github_login.GithubLoginPage(timelink_app=timelink_app_settings)
@@ -71,4 +80,10 @@ app.add_middleware(AuthMiddleware)
 app.on_startup(initial_setup)
 
 if __name__ in {'__main__', '__mp_main__'}:
-    ui.run(title='Timelink Web Interface', port=int(port), storage_secret="Very secret secret!")
+    storage_secret = os.environ.get("TIMELINK_STORAGE_SECRET")
+    if not storage_secret:
+        # without a stable secret, browser storage is invalidated on restart
+        storage_secret = secrets.token_urlsafe(32)
+        print("WARNING: TIMELINK_STORAGE_SECRET not set; using an ephemeral "
+              "secret — user storage will not survive restarts.")
+    ui.run(title='Timelink Web Interface', port=int(port), storage_secret=storage_secret)
