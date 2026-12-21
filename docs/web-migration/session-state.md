@@ -1,7 +1,8 @@
 # Session state / handoff
 
-Last updated: 2026-10-16 (end of Phase 1 hygiene session). Read this
-together with [README.md](README.md) and [roadmap.md](roadmap.md).
+Last updated: 2026-12-21 (origin/main re-merged into `timelink-web-dev`;
+D5–D7 decisions recorded 2026-10-27; consolidation 2026-10-16). Read
+this together with [README.md](README.md) and [roadmap.md](roadmap.md).
 
 ## Repos and paths
 
@@ -14,8 +15,18 @@ together with [README.md](README.md) and [roadmap.md](roadmap.md).
 
 ## Branch state at handoff
 
-`timelink-web-dev` (local only, **not pushed**) — clean tree, 4 commits
-on top of the merged history:
+**2026-12-21: origin/main re-merged into `timelink-web-dev`.** By this
+date `main` had absorbed the web-migration work and moved far ahead
+(211 commits: Phase 1 hygiene done, `timelink/web` consolidated as the
+only app stack, `timelink/linking/service.py` + linking page, entity
+display with manual linking loop, IDList batch mechanism, comments,
+`timelink/mcp` package). The only content unique to
+`timelink-web-dev` was the **D5–D7 decisions commit** (`29b26df`,
+2026-10-27), now preserved by this merge. After this merge is pushed,
+open a PR of `timelink-web-dev` → `main` so the decisions docs land on
+main, then continue development on main.
+
+Earlier branch history (all on origin):
 
 1. `0e3dc14` — merge `main` into `timelink-web-dev` (from
    `test-gsilva-web-merge` @ 5b996e5; only conflict was `.gitignore`)
@@ -23,22 +34,34 @@ on top of the merged history:
    `requirements_web.txt`) + `docs/web-migration/` document set
 3. `87fba9c` — add `argon2-cffi`; ignore `.nicegui/`; test results in
    roadmap
+4. `23efcbf` — add this session-state handoff document
+5. `b180bba` — add UX walkthrough of the live MHK instance (19
+   screenshots)
+6. `29b26df` — record decisions D5–D7 (branch-only, 2026-10-27)
 
 ## Environment changes made this session
 
-* Installed into `/Users/jrc/develop/timelink-py/.venv`:
-  `apscheduler` 3.11.3, `passlib` 1.7.4, `argon2-cffi` 25.1.0
-  (these were used by the webapp but undeclared — now in packaging).
-* Docker was already running with two `timelinkserver/kleio-server`
-  containers (ports 8088, 8089) — the full-suite test run reused them.
+* Installed into `/Users/jrc/develop/timelink-py/.venv`
+  (2026-12-21, to match the re-merged tree): `nicegui` 2.24.2 →
+  **3.18.0** (per `requirements_web.txt`; note `nicegui-tabulator`
+  0.2.2 remains installed but requires nicegui<3 — it is no longer
+  imported by the code and can be uninstalled) and `mcp>=1.9.0` (new
+  `timelink/mcp` package, declared in `requirements.txt`). Earlier
+  session (2026-10-16): `apscheduler`, `passlib`, `argon2-cffi`.
+* Docker running `timelinkserver/kleio-server:12.9.588` (:8088) and
+  `mariadb:10` (:3307, legacy mhk tests) — reused by the suite.
 
 ## Validated state
 
-* Full pytest suite in the worktree: **391 passed / 13 skipped /
-  6 failed**; the 6 failures were 4× missing argon2 backend (fixed)
-  and 2× flaky `test_050_import_TL` kleio-import tests that pass on
-  re-run (race with Kleio server under load — hardening task in
-  roadmap Phase 1).
+* Full pytest suite after the 2026-12-21 re-merge of origin/main:
+  **555 passed / 14 skipped / 0 failed** (10 min; includes Kleio
+  translation tests and the web test files). Merge introduced no
+  regressions; conflict resolution was docs-only (roadmap Phase
+  1b/1c + D7 bullet preserved from this branch, main's reordered
+  Phase 2/2b structure kept).
+* Earlier run (2026-10-16, pre-re-merge): 391 passed / 13 skipped /
+  6 failed — all 6 explained (argon2 backend; flaky kleio imports,
+  since hardened with `kleio_retry`).
 * Test runs bump a `translations=N` counter inside tracked `.cli`
   fixtures under `tests/timelink-home/...` — restore with
   `git checkout -- tests/` after runs; do not commit that noise.
@@ -74,12 +97,14 @@ on top of the merged history:
    `beta-tester` level 3, db `beta_tester_db` (Ílhavo parish data).
    Available for re-checking flows during linking-page development.
 
-## Pending owner decisions (see decisions.md "Open questions")
+## Owner decisions (updated 2026-10-27; see [decisions.md](decisions.md))
 
-* Solr vs SQLite FTS5/PostgreSQL full-text as default search backend.
-* Public signup/captcha flow: needed or not.
-* Collaborative linking semantics (per-user link ownership vs
-  ProjectAccess roles).
+The three formerly-open questions are now decided: **D5** database-
+native free-form search (Solr optional behind a flag), **D6** public
+databases without registration + bot protection, no public signup,
+**D7** keep MHK per-user link ownership (schema already supports it).
+Still open (D6 details only): rate-limit parameters, Google OAuth
+timing, how non-OAuth researchers get accounts.
 
 ## Branches to clean up AFTER push
 
