@@ -81,6 +81,23 @@ class LinkStatus(PyEnum):
         return self.name
 
 
+#: strength of a status when two real entities are merged: the higher
+#: number survives, and ties break by smaller id. The legacy MHK statuses
+#: are considered valid and weigh like MANUAL, where VALID — an automatic
+#: identification the user confirms — will weigh too once the linking
+#: engine produces AUTOMATIC identifications. An invalidated link must
+#: never win a merge.
+STATUS_STRENGTH = {
+    LinkStatus.INVALID: 0,
+    LinkStatus.UNLINKED: 1,
+    LinkStatus.AUTOMATIC: 2,
+    LinkStatus.SOURCE: 3,
+    LinkStatus.MANUAL: 4,
+    LinkStatus.MHK: 4,
+    LinkStatus.N: 4,
+}
+
+
 class REntity(Entity):
     """Represents Real Entities in the database.
 
@@ -356,10 +373,13 @@ class REntity(Entity):
             id1: id of the first entity
             id2: id of the second entity
             user: user that linked the entities
-            status: status of the link (default M)
-            real_id: id of the real entity (if none a random id is generated)
+            status: status of the link (default N, considered valid)
+            real_id: id of the real entity (if none a random id is generated).
+                In a merge it picks the survivor when it matches one of the two
+                real entities; when it matches neither, RealEntityIdChangeError
+                is raised
             real_id_prefix: prefix of the generated real entity id
-            description: description of the real entity (defaults to description or name of first entity)
+            description: description of the real entity
             rule: rule used to link the entities
             source: id of the source with the link (same_as or x_same_as)
             session: database session
@@ -370,12 +390,18 @@ class REntity(Entity):
             * if id1 is a real entity and id2 is not, then id2 is added to id1 and id1 returned
             * if id2 is a real entity and id1 is not, swap and do as above.
             * if both id1 and id2 are real entities, merge them and keep the id of the real
-              entity with higher status V->M->S->A->U
+              entity with the stronger status (STATUS_STRENGTH): confirmed links
+              (MANUAL, VALID, MHK/N) over SOURCE over AUTOMATIC over UNLINKED, and
+              INVALID never survives. Ties break by smaller id
             * in all the cases linking two id2 of different types or inheriting from a
               common type not equal to Entity is an error.
         """
         if session is None:
             raise ValueError("Error, session needed")
+
+        if status is None:
+            # an absent status defaults to N, the legacy considered-valid status
+            status = LinkStatus.N
 
         # session.commit()
         # session.begin()
@@ -438,9 +464,6 @@ class REntity(Entity):
         if rule is None:
             rule = f"same_as('{id1}', '{id2}')"
 
-        if status is None:
-            status = LinkStatus.MANUAL
-
         # CASE 2: occurrences are not linked
         # New real entity is created or reused
         if r1_id is None and r2_id is None:
@@ -462,6 +485,12 @@ class REntity(Entity):
 
             if br1 is not None and br2 is not None and br1 == br2:
                 # we reuse the real entity
+                if real_id is not None and real_id != br1:
+                    raise RealEntityIdChangeError(
+                        f"Error, {id1} and {id2} were previously linked to {br1}. "
+                        f"Cannot make the real entity {real_id} for them"
+                    )
+                real_id = br1
                 r = session.get(REntity, br1)
             else:
                 if real_id is None:
@@ -471,8 +500,7 @@ class REntity(Entity):
                         )  # we take first letter of the class
                     else:
                         ridp = real_id_prefix
-                    real_id = cls.generate_id(session=session)
-                    real_id = f"{ridp}{real_id}"
+                    real_id = cls.generate_id(real_id_prefix=ridp, session=session)
                 else:
                     # check if real_id exists
                     if session.get(REntity, real_id) is not None:
@@ -506,7 +534,7 @@ class REntity(Entity):
         elif r1_id is not None and r2_id is None:  # noqa: W503
             # r1 is a real entity and r2 is an occurrence
             if real_id is not None:
-                if r1_id.id != real_id:
+                if r1_id != real_id:
                     raise RealEntityIdChangeError(
                         f"Error, {id1} is already linked to {r1_id}, cannot change to {real_id}. "
                         f"Use make_real('{id2}', real_id='{real_id}')"
@@ -559,9 +587,23 @@ class REntity(Entity):
             real1 = session.get(REntity, r1_id)
             real2 = session.get(REntity, r2_id)
 
-            if real1.status.value > real2.status.value or (  # noqa: W504
-                real1.status.value == real2.status.value and real1.id < real2.id
-            ):
+            if real_id is not None:
+                # the requested id picks the survivor of the merge
+                if real_id not in (r1_id, r2_id):
+                    raise RealEntityIdChangeError(
+                        f"Error, {id1} is linked to {r1_id} and {id2} is linked to {r2_id}. "
+                        f"The merge cannot produce the real entity {real_id}"
+                    )
+                r1_survives = real_id == r1_id
+            else:
+                r1_survives = (
+                    STATUS_STRENGTH[real1.status] > STATUS_STRENGTH[real2.status]
+                    or (  # noqa: W504
+                        STATUS_STRENGTH[real1.status] == STATUS_STRENGTH[real2.status]
+                        and real1.id < real2.id
+                    )
+                )
+            if r1_survives:
                 # r1 is more important
                 # update links with rid=r2 to rid=r1
                 # update with SQLALchemy update statement
@@ -602,8 +644,20 @@ class REntity(Entity):
         return r
 
     @classmethod
-    def generate_id(cls, length=6, session=None):
-        """Generate a random n digit id for a real entity"""
+    def generate_id(cls, length=6, real_id_prefix=None, session=None):
+        """Generate a random n digit id for a real entity
+
+        With real_id_prefix the returned id is prefix + digits, and the
+        uniqueness check runs on that full id, the one that will be stored.
+
+        Args:
+            length: number of digits
+            real_id_prefix: prefix of the generated id (e.g. "rp")
+            session: database session
+
+        Returns:
+            The new id, not present in the database
+        """
         if session is None:
             raise ValueError("Error, session needed")
 
@@ -625,10 +679,11 @@ class REntity(Entity):
                 # generating a random index
                 index = math.floor(random.random() * 10)
                 random_str += str(digits[index])
+            candidate = f"{real_id_prefix or ''}{random_str}"
             # check if the id already exists
-            if session.get(Entity, random_str) is None:
+            if session.get(Entity, candidate) is None:
                 break  # if not return
-        return random_str
+        return candidate
 
     @classmethod
     def recover_rentity(cls, occ: str, user="user", session=None):
@@ -697,7 +752,7 @@ class REntity(Entity):
         cls,
         id1: str,
         user="user",
-        status=LinkStatus.MANUAL,
+        status=None,
         real_id=None,
         real_id_prefix=None,
         description=None,
@@ -712,8 +767,9 @@ class REntity(Entity):
         Args:
             id1: id of the occurrence
             user: user that linked the occurrence
-            status: status of the link
-            real_id: id of the real entity
+            status: status of the link (default N, considered valid)
+            real_id: id of the real entity. It wins over a real entity
+                recovered from the backup links; it must not exist already
             real_id_prefix: prefix of the generated real entity id
             description: description of the real entity
             rule: rule used to link the occurrence
@@ -725,6 +781,10 @@ class REntity(Entity):
         """
         if session is None:
             raise ValueError("Error, session needed")
+
+        if status is None:
+            # an absent status defaults to N, the legacy considered-valid status
+            status = LinkStatus.N
 
         if rule is None:
             rule = f"make_real('{id1}')"
@@ -755,19 +815,23 @@ class REntity(Entity):
                         f"Error, {id1} is already linked to {r1_id}"
                     )
 
-        # check if this occurence was previously linked to a real entity
+        # check if this occurence was previously linked to a real entity.
+        # An id requested by the caller wins over a recovered one
         had_previous_rid = False
-        real_id = cls.recover_rentity(id1, user=user, session=session)
-
         if real_id is None:
-            if real_id_prefix is None:
-                ridp = "r" + eid1.pom_class[0]  # we take firs
-            else:
-                ridp = real_id_prefix
-            real_id = cls.generate_id(session=session)
-            real_id = f"{ridp}-{real_id}"
-        else:
-            had_previous_rid = True
+            real_id = cls.recover_rentity(id1, user=user, session=session)
+            if real_id is not None:
+                had_previous_rid = True
+
+        if not had_previous_rid:
+            if real_id is None:
+                if real_id_prefix is None:
+                    ridp = "r" + eid1.pom_class[0]  # we take first letter of the class
+                else:
+                    ridp = real_id_prefix
+                real_id = cls.generate_id(real_id_prefix=ridp, session=session)
+            elif session.get(REntity, real_id) is not None:
+                raise RealEntityIdExists(f"Error, {real_id} already exists")
 
         if description is None:
             desc = "<No description>"
