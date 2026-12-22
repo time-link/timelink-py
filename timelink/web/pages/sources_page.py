@@ -518,7 +518,7 @@ class Sources:
         self.path is set by sources_page from the URL before this runs.
         """
 
-        self.upper_limit = Path(self.kserver.kleio_home).expanduser()
+        self.upper_limit = Path(self.kserver.kleio_home).expanduser().resolve()
 
         with ui.column().classes("w-full h-[calc(90vh-64px)]"):
 

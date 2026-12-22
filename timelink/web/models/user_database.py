@@ -147,14 +147,26 @@ class UserDatabase:
 
     def _ensure_column(self, table: str, column: str, ddl: str):
         """Add a column to an existing table created by an older version
-        (create_all does not alter existing tables)."""
+        (create_all does not alter existing tables). Works on SQLite and
+        PostgreSQL."""
         with self.engine.connect() as conn:
-            columns = {
-                row[1] for row in conn.exec_driver_sql(f"PRAGMA table_info({table})")
-            }
+            if self.engine.dialect.name == "postgresql":
+                columns = {
+                    row[0]
+                    for row in conn.exec_driver_sql(
+                        "SELECT column_name FROM information_schema.columns "
+                        "WHERE table_name = %(table)s",
+                        {"table": table},
+                    )
+                }
+            else:
+                columns = {
+                    row[1] for row in conn.exec_driver_sql(f"PRAGMA table_info({table})")
+                }
             if column not in columns:
                 conn.exec_driver_sql(
                     f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+                conn.commit()
 
     def __enter__(self):
         self.current_session = self.session()
