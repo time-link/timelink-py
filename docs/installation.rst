@@ -23,6 +23,46 @@ you through the process.
 .. _Python installation guide: http://docs.python-guide.org/en/latest/starting/installation/
 
 
+Updating
+--------
+
+To know which version is installed, and whether a newer one is on PyPI:
+
+.. code-block:: console
+
+    $ timelink version --check
+
+To upgrade an installation made with ``pip install timelink``, in the
+same Python environment:
+
+.. code-block:: console
+
+    $ timelink update
+
+It runs ``pip install --upgrade timelink`` with the Python of that
+installation, keeping the extras that are installed (``timelink[mcp]``,
+``timelink[web]``), and says what else the new version can call for:
+starting the web application again, upgrading the databases to a changed
+schema. A checkout installed with ``pip install -e`` is refused: it is
+updated through its checkout (``git pull``, then ``pip install -e .``
+there), since the upgrade would replace it with the release.
+
+At a terminal, a command run by a release that PyPI has left behind ends
+with a notice:
+
+.. code-block:: console
+
+    A new version of timelink is available: 1.4.1 (installed: 1.4.0)
+    Run `timelink update` to upgrade.
+
+PyPI is asked for that at most once a week; its answer is kept in
+``~/.timelink/version-check.json``. Nothing is asked, and nothing is
+printed, when standard error is not a terminal (scripts, agents), on
+continuous integration servers (``CI``, ``GITHUB_ACTIONS`` or
+``TRAVIS`` set), for a checkout install, or when
+``TIMELINK_NO_VERSION_CHECK`` is set to ``1``.
+
+
 From sources
 ------------
 

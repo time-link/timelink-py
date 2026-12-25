@@ -25,11 +25,14 @@ __version__ = '1.4.0'
 version = __version__
 
 
-def get_latest_version(package_name="timelink"):
-    """Get the latest version of a package from PyPI."""
+def get_latest_version(package_name="timelink", timeout=10):
+    """Get the latest version of a package from PyPI, or None when it cannot be reached."""
     # Step 1: Fetch the package information from PyPI
     url = f'https://pypi.org/pypi/{package_name}/json'
-    response = requests.get(url)
+    try:
+        response = requests.get(url, timeout=timeout)
+    except requests.RequestException:
+        return None
 
     # Step 2: Parse the JSON data
     if response.status_code == 200:
