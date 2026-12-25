@@ -2,6 +2,71 @@
 History
 =======
 
+1.5.0 (2026-12-25)
+-------------------
+
+**New features:**
+
+* MHK home migration: ``timelink migrate mhk`` moves a legacy MHK home
+  to a Timelink multi-project home. Each project under ``sources/`` is
+  scaffolded under ``projects/`` with its Kleio sources and structures,
+  its database is rebuilt from the sources with the Kleio server, and
+  the identification files are imported after the sources; the result
+  is compared with the MHK database, whose identifications the files
+  did not bring over can be imported with
+  ``--missing-identifications add-missing|replace``. Users are
+  migrated with their password hashes, which keep working. In the
+  project registry the migrated project takes the name of the MHK
+  project, and the entry of the MHK folder is renamed ``mhk-<name>``.
+  ``--dry-run`` reports the plan and changes nothing, including where
+  each identification file comes from.
+* ``timelink version`` and ``timelink update``: the version installed,
+  where it was installed from and the Kleio server image it pins; and
+  the upgrade of an installation made with ``pip install timelink``
+  (``--check``, ``--dry-run``, ``--extras``). At a terminal, a command
+  run by a release that PyPI has left behind ends with a notice of the
+  new version; PyPI is asked at most once a week, and
+  ``TIMELINK_NO_VERSION_CHECK`` switches the notice off.
+* MCP server: ``scan_mhk_home``, a read-only tool saying what migrating
+  an MHK home would do; a guide for agents in four topics (the
+  ``timelink_guide`` tool and ``timelink://guide/<topic>``), with
+  identity and act tools; an empty result carries a note on what was
+  checked and what to try next.
+
+**Bug fixes:**
+
+* Identifications survive the reimport of a source, and a cross-file
+  ``same_as`` no longer depends on the order of the import: a missing
+  target is a warning, and the relation waits for it (#115). A file
+  whose import did not complete is reported as needing import, whatever
+  its path.
+* ``REntity``: a requested id wins in ``make_real`` and in merges; an
+  absent status defaults to ``N``; merges follow the strength of the
+  status, not the alphabet of its values; ``generate_id`` probes the id
+  that will be stored, and generated ids have no hyphen; ``same_as`` on
+  two occurrences already linked raises ``RealEntityIdChangeError``
+  instead of crashing.
+* ``Attribute.to_markdown`` and ``Object.to_kleio`` could not be
+  reached, because of typos in their names.
+* Project discovery expands ``~`` in its roots.
+* A source with a decomposed accent in its file name (macOS) is
+  imported; ``_wait_for_translations`` asks again for a translation
+  that never started, instead of waiting for the whole timeout.
+* ``get_latest_version`` waits ten seconds for PyPI at most, and
+  returns None when it cannot be reached.
+
+**Other changes:**
+
+* The test suite no longer writes into the project registry of the
+  developer.
+* ``docs/mhk-home/AGENTS.md``: a guide for agents working in an MHK
+  home (structure, the ``mhk`` command, the migration).
+* Web migration: decisions D5–D7 recorded (search native to the
+  database, public access, ownership of the links); roadmap and handoff
+  documents refreshed.
+* ``packaging`` is a dependency of the package; "Updating" section in
+  the installation doc.
+
 1.4.0 (2026-12-01)
 -------------------
 

@@ -16,7 +16,7 @@ Released: 2026-07-17
 | Component      | Version   | Where                                                       |
 |----------------|-----------|-------------------------------------------------------------|
 | kleio-server   | 12.9.588  | docker `timelinkserver/kleio-server:12.9.588` (also `:12.9`, `:latest` — all the same digest as of this date) |
-| timelink-py    | 1.1.33    | PyPI `timelink` ; git `time-link/timelink-py@main`          |
+| timelink-py    | 1.5.0     | PyPI `timelink` ; git `time-link/timelink-py@main`          |
 | timelink-docs  | _pending_ | git `time-link/timelink-docs`; to be filled by the docs phase |
 
 ### Notes on the kleio build number
