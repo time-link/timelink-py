@@ -222,9 +222,14 @@ def _isolated_mcp_project_registry(tmp_path, monkeypatch):
     (~/.timelink/projects.json); without this isolation, projects
     registered on the development machine leak into tests that build
     synthetic homes. An explicit ``registry`` setting is still honored.
+
+    The library default goes to the same file: a test that registers a
+    project without saying where (a command of the CLI has no registry
+    option) must not write into the registry of the developer either.
     """
     from pathlib import Path
 
+    from timelink.api import projects
     from timelink.mcp.config import McpSettings
 
     isolated = tmp_path / "projects.json"
@@ -233,6 +238,7 @@ def _isolated_mcp_project_registry(tmp_path, monkeypatch):
         "resolved_registry",
         lambda self: Path(self.registry).expanduser() if self.registry else isolated,
     )
+    monkeypatch.setattr(projects, "DEFAULT_REGISTRY", isolated)
 
 
 @pytest.fixture

@@ -26,6 +26,7 @@ from sqlalchemy.exc import IntegrityError
 from ...kleio.groups import KGroup, KElement
 from .base_class import Base
 from .entity import Entity
+from .rentity import LinkStatus, REntity
 
 logger = logging.getLogger(__name__)
 
@@ -769,6 +770,14 @@ class PomSomMapper(Entity):
                         f"""with element {element.name}"""
                         f""" of group {group.kname}:{group.id}: {e} """
                     ) from e
+
+        # a real entity of an authority register imported without a status
+        # (an MHK export leaves it out when its database had none) gets the
+        # legacy N, considered valid, instead of failing a NOT NULL column;
+        # the stored string, as a file with /status=N gives it, because the
+        # classes a register defines carry their own plain status column
+        if isinstance(entity_from_group, REntity) and entity_from_group.status is None:
+            entity_from_group.status = LinkStatus.MHK.value
 
         # positional information in the original file
         entity_from_group.the_source = group.source_id

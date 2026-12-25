@@ -189,6 +189,8 @@ The pipeline is split so you stay in control; each step returns promptly.
 
 Without a `path`, the tools operate on the database's own project
 sources. Writes other than this pipeline do not exist in this server.
+Moving a legacy MHK home, identifications included, is the command
+`timelink migrate mhk` (`linking` §6).
 
 ## 11. Reading a `note`
 
@@ -225,7 +227,7 @@ What the tools expose:
   `entities_with_attribute`, `group_attributes`, `pname_to_df` — the
   functions behind the attribute and name tools, returning DataFrames
   without paging.
-- `timelink.linking.service` — identity reads and writes (`linking` §7).
+- `timelink.linking.service` — identity reads and writes (`linking` §8).
 
 What only the package offers:
 

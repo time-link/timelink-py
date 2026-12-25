@@ -72,7 +72,8 @@ is then `rperson`, a subtype of `rentity` — and each `occ$<occurrence id>`
 adds a link with the register's user and status,
 `rule = "attach_to_rentity('<register id>')"` and `aregister` = the
 register id. Statuses here are usually the legacy `N` (imported from
-MHK; treat as valid).
+MHK; treat as valid). A real entity without a `/status=` is imported
+with that `N`.
 
 ### By hand: the web UI and the API
 
@@ -160,7 +161,103 @@ real entities side by side, and one person may appear several times.
   date. That is why linking is an explicit, owned act and not a query
   shortcut.
 
-## 6. Not implemented
+## 6. Migrating identifications from an MHK home
+
+MHK, the previous system, kept its identifications in two places: its
+MariaDB database (tables `rentities` and `links`) and, when someone
+exported them, Kleio files of type `identifications` in the project's
+`identifications/` folder (`mhk_identification_<user>.cli`). The
+command `timelink migrate mhk` moves a whole MHK home to a Timelink home
+and brings the identifications of each project over in this order:
+
+1. **The identification files.** Every Kleio file in
+   `PROJECT/identifications/` is imported after the sources, as the
+   authority registers of §2. A real entity the file gives without a
+   status (an MHK export leaves it out when its database had none) gets
+   the legacy `N`. A file that translated with errors is imported with
+   what is valid in it, and the errors are reported. The header of a file
+   names the MHK database and user it was generated from (`dbase=`,
+   `user=`): `scan_mhk_home` and a `--dry-run` report them, per file, in
+   `ident_from`, and list in `ident_from_other` the files that come from
+   none of the MHK users of the project. In an old home that is common —
+   the file is from a database or a user that no longer exists — and the
+   same rids are then linked to other occurrences in the current database.
+2. **The comparison.** The result is compared with the MHK database,
+   real entities by id and links by real entity and occurrence,
+   whichever user owns them in Timelink. A link whose occurrence is not
+   in the Timelink database cannot be imported and is counted apart, with
+   those among them that are absent even from MHK's entity table (dangling
+   there too); the others were lost with their source on the way.
+3. **The offer.** When the database holds identifications the files did
+   not bring over, the migration says which ones, per MHK user, and
+   gives the command that imports them straight from the database. Two
+   modes:
+   - `add-missing` creates only the real entities and links that are
+     missing, and changes nothing else.
+   - `replace` does that and overwrites the real entities, and the links
+     that came from an authority register, with the values of the MHK
+     database. Links made by hand or declared in the sources are never
+     touched. Nothing is deleted.
+
+```
+timelink migrate mhk --from ~/mhk-home --to ~/timelink-home
+                    [--projects a,b] [--dry-run]
+                    [--links-from auto|exports|none]
+                    [--missing-identifications report|add-missing|replace]
+                    [--registry none|FILE] [--skip-users] [--skip-rebuild]
+```
+
+`--links-from auto` (the default) is the order above; `exports` imports
+the files without comparing with the database; `none` imports no
+identification file. `--missing-identifications report` (the default)
+prints the offer: at a terminal the command then asks whether to import
+now and in which mode; otherwise it prints the two commands, which are
+the same command run again with `--missing-identifications
+add-missing` or `replace`. A project already migrated is kept as it is
+on a second run — nothing is copied or rebuilt again — so only the
+comparison and the import take place.
+
+**Names in the machine project registry.** The migrated project takes the
+name of the MHK project, `PROJECT` — the `project` part of `project/name`
+database references. The MHK projects are often in the registry already,
+under their MHK folders; where `PROJECT` is registered for a folder of
+the MHK home, that entry is renamed `mhk-PROJECT` and keeps its path. So
+`mhk-china-coimbra/<db>` is a database of the MHK folder and
+`china-coimbra/<db>` one of the migrated project. The dry run lists, per
+project, what the registry has under the name. A name registered for a
+folder outside the MHK home is not touched: the project migrates and
+stays out of the registry, and the report says so. `--registry none`
+leaves the registry alone; `--registry FILE` is where the names change.
+
+The report gives, per project, how the sources and the identification
+files stand (`files`, and the ones `needs_translation`, `translated with
+errors`, `not imported`, `imported with errors`), the comparison
+(`real entities a/b, links c/d imported`), and the offer. When the files
+come from another database or user than the one compared, the offer says
+so: a file from elsewhere is not expected to hold the identifications of
+the current database. The identifications of a project are not fully
+migrated while its offer is open or its files have problems.
+
+For an agent:
+
+- The migration is a command, not a tool. Run `--dry-run` first and show
+  the plan — including the registry names it will change; run the
+  migration itself only when the user asks for it. In an experiment,
+  never use the user's real homes: work in a scratch home and pass
+  `--registry none`, which leaves the project registry alone.
+- After the migration, `list_projects` shows the migrated projects under
+  their names and the MHK folders as `mhk-PROJECT`: tell the user that
+  the plain name now means the migrated project.
+- When the offer appears, show its message and both commands, and let
+  the user choose the mode: `replace` changes identifications that
+  exist.
+- Afterwards `db_info` → `identity` and `find_real_entities(user=...)`
+  show the result. The links brought straight from the database carry
+  `aregister = mhk-<database>-<user>` and the status `N`, like those of
+  the files. The comparison and both modes can be run again: they add
+  nothing when nothing is missing.
+
+## 7. Not implemented
 
 - **Automatic linking.** No engine assigns `AUTOMATIC`; candidates are
   never generated by the package today. Porting the MHK engine is planned
@@ -172,7 +269,7 @@ real entities side by side, and one person may appear several times.
   weighing like `MANUAL` — is planned for when a linking engine
   produces `AUTOMATIC` links; it does not exist as a value yet.
 
-## 7. For agents that can run Python
+## 8. For agents that can run Python
 
 `timelink.linking.service` (session-taking functions; the two last ones
 write):
@@ -187,6 +284,24 @@ from timelink.linking.service import (
     unlink_occurrence,      # (occurrence_id, user, session, ...)    [writes]
 )
 ```
+
+The migration of §6, without going through the command:
+
+```python
+from timelink.mhk.migrate import (
+    migrate_mhk_home,             # -> report, with `identifications_offer` and the command of each mode
+    import_offered_identifications,  # (report, to_home, mode, ...)     [writes]
+)
+from timelink.mhk.linking_import import (
+    read_mhk_identifications,     # (dbname, user, connection_string=None) -> what the MHK database holds
+    compare_identifications,      # (session, original) -> {original, imported, missing, ...}
+    import_identifications,       # (database, dbname, user, mode="add-missing", ...)   [writes]
+)
+```
+
+`import_identifications` takes any `TimelinkDatabase` and the URL of an
+MHK database (`timelink.mhk.utilities.get_connection_string(dbname)` for
+the installed MHK); it is the same import the offer runs.
 
 `REntity.get_real_entity(occurrence, user, session)` returns the rid for
 one occurrence and one user. There is no pandas or networkx helper that

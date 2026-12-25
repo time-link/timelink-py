@@ -17,10 +17,13 @@ from tests import skip_on_github_actions
 from tests.kleio_import_helpers import (
     DECLARATIONS,
     PERSONS,
+    RPERSON_CLASSES,
     SAMEAS,
     empty_real_entities,
+    group,
     identifications,
     import_xml,
+    kleio,
     links,
     real_entity_of,
     register_xml,
@@ -280,3 +283,83 @@ def test_a_cross_file_declaration_dropped_from_the_source(empty_db, tmp_path):
     # the other declarations are not affected
     assert real_entity_of(empty_db, "ki-s1") == real_entity_of(empty_db, "ki-s2")
     assert real_entity_of(empty_db, "ki-s5") == real_entity_of(empty_db, "ki-s6")
+
+
+def register_without_status(register_id, user, real_persons):
+    """An authority register whose real persons carry no status
+
+    MHK exports a real entity without one when its database had none (most
+    of the real persons in the identification files of a living MHK home
+    are so); the Kleio translator then leaves the element out altogether.
+    ``real_persons`` is a list of (real entity id, description, occurrence ids).
+    """
+    body = group(
+        register_id,
+        "identifications",
+        "aregister",
+        1,
+        1,
+        1,
+        "root",
+        [
+            ("name", "name", "Test register"),
+            ("dbase", "dbase", "test"),
+            ("user", "user", user),
+            ("date", "date", "20260101"),
+            ("mode", "mode", "backup"),
+        ],
+    )
+    for order, (real_id, description, _) in enumerate(real_persons, start=2):
+        body += group(
+            real_id,
+            "rperson",
+            "rperson",
+            order,
+            2,
+            order,
+            register_id,
+            [
+                ("sname", "name", description),
+                ("sex", "sex", "m"),
+                ("description", "name", description),
+                ("user", "user", user),
+                ("the_class", "the_class", "rperson"),
+            ],
+        )
+    for real_id, _, occurrences in real_persons:
+        for occurrence in occurrences:
+            body += (
+                f'<RELATION ID="{real_id}-{occurrence}" REGISTER="{register_id}" '
+                f'USER="{user}" ORG="{occurrence}" DEST="{real_id}" '
+                f'TYPE="META" VALUE="attach_to_rentity"/>\n'
+            )
+    return kleio(register_id, RPERSON_CLASSES + body)
+
+
+@pytest.mark.parametrize("empty_db", test_set, indirect=True)
+def test_real_entities_without_a_status_are_imported(empty_db, tmp_path):
+    """A register whose real entities carry no status imports them with the legacy N
+
+    The export of an MHK database leaves the status out when the database had
+    none for the real entity. Without a default the import would fail on the
+    NOT NULL column and the occurrences would stay unlinked.
+    """
+    targets, sameas = write_sources(tmp_path)
+    for path in (targets, sameas):
+        import_xml(empty_db, path)
+    real_persons = [("rp-9", "Registered person", ["ki-t2", "ki-s1"]), ("rp-10", "Other person", ["ki-t1"])]
+    register = tmp_path / "ki-register.xml"
+    register.write_text(register_without_status("ki-register", "toliveira", real_persons))
+
+    stats = import_xml(empty_db, register)
+
+    assert stats["nerrors"] == 0, stats["errors"]
+    with empty_db.session() as session:
+        for real_id, description, _ in real_persons:
+            real = session.get(REntity, real_id)
+            assert real is not None, real_id
+            assert real.status == LinkStatus.N
+            assert real.description == description
+    for real_id, _, occurrences in real_persons:
+        for occurrence in occurrences:
+            assert real_entity_of(empty_db, occurrence, "toliveira") == real_id

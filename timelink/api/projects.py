@@ -459,6 +459,36 @@ def unregister_project(name_or_path: str, registry_path: str | Path | None = Non
     return removed
 
 
+def rename_registered_project(name: str, new_name: str, registry_path: str | Path | None = None) -> dict:
+    """Give a registered project another name; its folder is not touched.
+
+    Returns the entry, under its new name. The migration of an MHK home
+    renames with it the entry of a project's MHK folder to ``mhk-<name>``,
+    so that the migrated project can have the plain name.
+
+    Raises:
+        ValueError: when no entry is called ``name``, or ``new_name`` is
+            empty, contains ``/`` or is taken by another folder.
+    """
+    new_name = new_name.strip()
+    if not new_name or "/" in new_name:
+        raise ValueError(f"invalid project name: {new_name!r}")
+    entries = read_registry(registry_path)
+    if name not in entries:
+        raise ValueError(f"project '{name}' is not registered")
+    entry = dict(entries[name], name=new_name)
+    folder = Path(entry.get("path", "")).resolve()
+    if new_name != name and new_name in entries:
+        if Path(entries[new_name].get("path", "")).resolve() != folder:
+            raise ValueError(f"project name '{new_name}' already registered for {entries[new_name].get('path')}")
+        del entries[new_name]  # the same folder, registered under both names
+    del entries[name]
+    entries[new_name] = entry
+    _write_registry(entries, registry_path)
+    logger.info("Registered project %s is now named %s", name, new_name)
+    return entry
+
+
 def maybe_register_project(path: str | Path, registry_path: str | Path | None = None) -> dict | None:
     """Auto-register a project, silently, when that is clearly wanted.
 
