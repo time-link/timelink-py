@@ -30,6 +30,11 @@ History
   second "not imported".
 * Identification files that failed on a real person declared in a file
   imported after them are imported again once all are in.
+* ``find_free_port`` takes as free a port that a Kleio server that
+  stopped left in TIME_WAIT. On Linux the proxy of Docker closes the
+  connections of the host, so every server leaves its port taken for a
+  minute for a plain bind: servers started in quick succession (the
+  test suite on CI) ran out of the range 8088-8099.
 
 **Other changes:**
 

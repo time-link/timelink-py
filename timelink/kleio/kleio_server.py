@@ -1,5 +1,6 @@
 """Interface to Kleio Server"""
 
+import errno
 import logging
 import os
 import re
@@ -1229,14 +1230,56 @@ def get_kserver_token(
 
 
 def find_free_port(from_port: int = 8088, to_port: int = 8099):
+    """A port of the range that Docker can publish a Kleio server on
+
+    Args:
+        from_port (int, optional): first port of the range. Defaults to 8088.
+        to_port (int, optional): last port of the range. Defaults to 8099.
+
+    Returns:
+        int: the first port of the range that is free.
+
+    Raises:
+        OSError: no port of the range is free.
+    """
     for port in range(from_port, to_port + 1):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            try:
-                s.bind(("localhost", port))
-                return port
-            except OSError:
-                pass
+        if _port_is_free(port):
+            return port
     raise OSError("No free ports available in the range 8088-8099")
+
+
+def _port_is_free(port: int) -> bool:
+    """Whether Docker can publish a server on ``port``: nothing listens on it
+
+    A server that stopped leaves its port in TIME_WAIT for a minute (on
+    Linux, where the proxy of Docker closes the connections of the host):
+    a plain bind fails there, while Docker, which binds with SO_REUSEADDR,
+    takes the port all the same. Twelve servers started in a minute exhausted
+    the range that way. So when the plain bind fails, the port is still free
+    if a bind with SO_REUSEADDR succeeds and nothing accepts a connection
+    on it.
+    """
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        try:
+            probe.bind(("localhost", port))
+            return True
+        except OSError:
+            pass
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            probe.bind(("localhost", port))
+        except OSError:
+            return False
+    # a server bound on all the addresses (as Docker publishes) does not stop
+    # that bind on Linux: ask it
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.settimeout(1)
+        try:
+            probe.connect(("127.0.0.1", port))
+        except OSError as exc:
+            return exc.errno == errno.ECONNREFUSED
+        return False
 
 
 def start_kleio_server(
