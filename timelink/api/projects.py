@@ -61,6 +61,36 @@ PRUNE_NAMES = {"database", "structures", "notebooks", "__pycache__", "node_modul
 HOME_INFRASTRUCTURE = {"system"}
 
 
+def _readme_text(title: str, readme: str) -> str:
+    return f"# {title}\n\n{readme}\n"
+
+
+def is_scaffold_readme(path: str | Path) -> bool:
+    """Whether ``path`` is a README.md still exactly as the scaffold writes it.
+
+    :func:`create_project` and :func:`upgrade_project` put a placeholder in
+    each project subdirectory they create; a README edited since then, or
+    one that came from somewhere else, is not one of those.
+
+    Args:
+        path: the file to check.
+
+    Returns:
+        True if ``path`` is the README.md of a scaffolded subdirectory
+        and its text was never changed.
+    """
+    path = Path(path)
+    if path.name != "README.md":
+        return False
+    for sub, title, readme in CREATED_SUBDIRS:
+        if path.parent.name == Path(sub).name:
+            try:
+                return path.read_text(encoding="utf-8") == _readme_text(title, readme)
+            except (OSError, UnicodeDecodeError):
+                return False
+    return False
+
+
 def project_layout(path: Path) -> dict:
     """Structural facts of one candidate directory (no walking).
 
@@ -223,7 +253,7 @@ def create_project(name: str, home: str | Path | None = None, *, force: bool = F
         (project_dir / sub).mkdir(parents=True, exist_ok=True)
         readme_path = project_dir / sub / "README.md"
         if not readme_path.exists():
-            readme_path.write_text(f"# {title}\n\n{readme}\n", encoding="utf-8")
+            readme_path.write_text(_readme_text(title, readme), encoding="utf-8")
     marker = project_dir / PROJECT_MARKER
     if not marker.exists():
         marker.touch()
@@ -284,7 +314,7 @@ def upgrade_project(path: str | Path) -> dict:
             created.append(sub)
             readme_path = sub_dir / "README.md"
             if not readme_path.exists():
-                readme_path.write_text(f"# {title}\n\n{readme}\n", encoding="utf-8")
+                readme_path.write_text(_readme_text(title, readme), encoding="utf-8")
     marker = project_dir / PROJECT_MARKER
     if not marker.exists():
         marker.touch()

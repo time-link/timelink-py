@@ -7,8 +7,9 @@ Moves the three things that cannot be rebuilt from sources alone:
    subprojects are included) is re-created with the standard Timelink
    project layout (:func:`timelink.api.projects.create_project`) under
    ``<to>/projects/<name>`` and populated with its Kleio sources,
-   structures and identification files. The database is rebuilt from
-   the sources with the Kleio server — nothing is copied from MySQL.
+   structures, identification files, notebooks and inferences. The
+   database is rebuilt from the sources with the Kleio server — nothing
+   is copied from MySQL.
 2. **Identifications** (the linking information): the identification
    files of the project (the Kleio files in ``identifications/``, such as
    ``mhk_identification_<user>.cli``) are imported after the sources. The
@@ -31,9 +32,12 @@ plan and writes nothing.
 
 The command can be run again on the same target: a project already
 migrated there is neither copied nor rebuilt again (what is there is
-kept, sources edited in the Timelink copy included), only its
-identifications are compared with the MHK database once more. That is
-how the offer is taken.
+kept, sources edited in the Timelink copy included). The notebooks and
+the inferences it has not yet are brought over; none there is
+overwritten, but for a README the Timelink scaffold wrote. What an
+earlier run left out is imported first, a run that ended before all the
+sources were in; then the identifications are compared with the MHK
+database once more. That is how the offer is taken.
 
 In the machine project registry the migrated project has the name of the
 MHK project. Where that name was registered for the project's folder in
@@ -44,6 +48,7 @@ is left as it is, and reported.
 
 from __future__ import annotations
 
+import logging
 import re
 import shlex
 import shutil
@@ -55,6 +60,7 @@ from timelink.api.projects import (
     PROJECT_MARKER,
     create_project,
     discover_projects,
+    is_scaffold_readme,
     read_registry,
     register_project,
     rename_registered_project,
@@ -69,8 +75,10 @@ SOURCE_EXTENSIONS = {".cli", ".kleio"}
 BYPRODUCT_SUFFIXES = {".xml", ".rpt", ".err", ".org", ".old", ".rep", ".ids", ".json"}
 BYPRODUCT_NAMES = {".files.json", ".DS_Store"}
 PRUNED_DIRS = {".git", ".venv", ".kleio", "__pycache__", "node_modules"}
-# Copied whole (except pruned/biproduct files) when --with-extras
-EXTRA_DIRS = ("notebooks", "inferences", "extras", "etc", "mappings")
+# The work of the researchers: always copied (except pruned/byproduct files)
+WORK_DIRS = ("notebooks", "inferences")
+# Copied whole (except pruned/biproduct files) only when --with-extras
+EXTRA_DIRS = ("extras", "etc", "mappings")
 
 LEVEL_TO_ACCESS = {"3": "admin", "2": "manager"}
 
@@ -216,6 +224,7 @@ def scan_mhk_home(from_home: str | Path) -> dict:
                 "ident_from": {p.name: origin for p in exports if (origin := identification_origin(p))},
                 "users": [u["name"] for u in project_users],
                 "dbnames": sorted({u["dbname"] for u in project_users if u["dbname"]}),
+                "work_files": {folder: _count_files(Path(entry["path"]) / folder, _keep_work) for folder in WORK_DIRS},
             }
         )
     return {
@@ -227,6 +236,19 @@ def scan_mhk_home(from_home: str | Path) -> dict:
 
 
 # ------------------------------------------------------------------ copy
+
+
+def _count_files(folder: Path, keep_predicate) -> int:
+    """The files of ``folder``, recursively, that ``keep_predicate`` accepts"""
+    if not folder.is_dir():
+        return 0
+    return sum(
+        1
+        for item in folder.rglob("*")
+        if not any(part in PRUNED_DIRS for part in item.relative_to(folder).parts)
+        and item.is_file()
+        and keep_predicate(item)
+    )
 
 
 def _copy_sources(src: Path, dst: Path) -> int:
@@ -244,20 +266,28 @@ def _copy_sources(src: Path, dst: Path) -> int:
     return copied
 
 
-def _copy_files(src: Path, dst: Path, keep_predicate) -> int:
-    """Copy the files of ``src`` (recursively) that ``keep_predicate`` accepts."""
+def _copy_files(src: Path, dst: Path, keep_predicate, *, overwrite: bool = True, replace=None) -> tuple[int, int]:
+    """Copy the files of ``src`` (recursively) that ``keep_predicate`` accepts.
+
+    With ``overwrite`` False a file that ``dst`` has already is kept as it is,
+    unless ``replace`` says of it that it may go (``replace(target)``).
+    Returns ``(copied, kept)``.
+    """
     if not src.is_dir():
-        return 0
-    copied = 0
+        return 0, 0
+    copied = kept = 0
     for item in sorted(src.rglob("*")):
         if any(part in PRUNED_DIRS for part in item.relative_to(src).parts):
             continue
         if item.is_file() and keep_predicate(item):
             target = dst / item.relative_to(src)
+            if target.exists() and not overwrite and not (replace and replace(target)):
+                kept += 1
+                continue
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(item, target)
             copied += 1
-    return copied
+    return copied, kept
 
 
 def _keep_structure(item: Path) -> bool:
@@ -273,6 +303,12 @@ def _keep_identification(item: Path) -> bool:
     return item.suffix in SOURCE_EXTENSIONS
 
 
+def _keep_work(item: Path) -> bool:
+    # the notebooks and the inferences are the researchers' own files: a JSON
+    # file in there is data, not a byproduct of a translation
+    return item.name not in BYPRODUCT_NAMES
+
+
 def _keep_extra(item: Path) -> bool:
     return (
         item.suffix not in BYPRODUCT_SUFFIXES
@@ -281,11 +317,35 @@ def _keep_extra(item: Path) -> bool:
     )
 
 
+def _copy_work(from_project: Path, project_dir: Path, *, with_extras: bool = False, overwrite: bool = True) -> dict:
+    """Copy the notebooks and the inferences of the MHK project, and its extras when asked
+
+    Returns ``{notebooks, inferences, extras, kept}``: the files copied per
+    folder (``extras`` counts ``extras``, ``etc`` and ``mappings``), and those
+    the Timelink project had already, kept as they are (``overwrite`` False).
+    A README the Timelink scaffold wrote is not a file of the project's: it
+    takes the MHK project's own.
+    """
+    folders = WORK_DIRS + (EXTRA_DIRS if with_extras else ())
+    result = dict.fromkeys((*WORK_DIRS, "extras", "kept"), 0)
+    for folder in folders:
+        keep = _keep_work if folder in WORK_DIRS else _keep_extra
+        copied, kept = _copy_files(
+            from_project / folder, project_dir / folder, keep, overwrite=overwrite, replace=is_scaffold_readme
+        )
+        result["extras" if folder in EXTRA_DIRS else folder] += copied
+        result["kept"] += kept
+    return result
+
+
 def migrate_project(from_project: Path, to_home: Path, *, with_extras: bool = False) -> dict:
     """Scaffold one project in ``to_home`` and copy its content.
 
+    The notebooks and the inferences are part of the content; the extras
+    (``extras``, ``etc``, ``mappings``) come only with ``with_extras``.
+
     Returns ``{name, path, files_copied: {sources, structures,
-    identifications, extras}}``.
+    identifications, notebooks, inferences, extras, kept}}``.
     """
     name = from_project.name
     created = create_project(name, to_home)
@@ -293,16 +353,12 @@ def migrate_project(from_project: Path, to_home: Path, *, with_extras: bool = Fa
 
     copied = {
         "sources": _copy_sources(from_project / "sources", project_dir / "sources"),
-        "structures": _copy_files(from_project / "structures", project_dir / "structures", _keep_structure),
+        "structures": _copy_files(from_project / "structures", project_dir / "structures", _keep_structure)[0],
         "identifications": _copy_files(
             from_project / "identifications", project_dir / "identifications", _keep_identification
-        ),
-        "extras": 0,
+        )[0],
     }
-    if with_extras:
-        copied["extras"] = sum(
-            _copy_files(from_project / extra, project_dir / extra, _keep_extra) for extra in EXTRA_DIRS
-        )
+    copied.update(_copy_work(from_project, project_dir, with_extras=with_extras))
     return {"name": name, "path": str(project_dir), "files_copied": copied}
 
 
@@ -439,7 +495,8 @@ def migrate_mhk_home(
             there is left as it is: its files are not copied over again.
         projects: migrate only these project names; None = all.
         dry_run: report the plan, write nothing.
-        with_extras: also copy notebooks/inferences/extras/etc/mappings.
+        with_extras: also copy the extras of the project (``extras``,
+            ``etc``, ``mappings``); its notebooks and inferences are always copied.
         links_from: ``auto`` (default) imports the identification files
             a project has and then compares the result with the MHK
             database; ``exports`` imports the files without comparing;
@@ -546,8 +603,16 @@ def migrate_mhk_home(
         target = to_home / "projects" / name
         if (target / PROJECT_MARKER).is_file():
             # migrated before: what is there is kept, sources edited in
-            # the Timelink copy included
-            result = {"name": name, "path": str(target), "already_migrated": True}
+            # the Timelink copy included. The notebooks and the inferences
+            # it has not yet (a first run without them, or files added in
+            # MHK since) are brought over; none there is overwritten, but
+            # for a README the scaffold wrote, which takes the MHK one.
+            result = {
+                "name": name,
+                "path": str(target),
+                "already_migrated": True,
+                "brought_over": _copy_work(Path(project["path"]), target, with_extras=with_extras, overwrite=False),
+            }
         else:
             try:
                 result = migrate_project(Path(project["path"]), to_home, with_extras=with_extras)
@@ -573,9 +638,22 @@ def migrate_mhk_home(
                 if skip_rebuild:
                     continue
                 if project.get("already_migrated") and _has_database(name, to_home, db_type):
-                    # nothing is copied or rebuilt again, only the
-                    # comparison with the MHK database, so that the offer
-                    # can be taken
+                    # nothing is copied or built again. What a run that ended
+                    # too early left out is imported, so that running the
+                    # command again finishes the job; then the comparison
+                    # with the MHK database, so that the offer can be taken
+                    if server is None:
+                        from timelink.kleio.kleio_server import KleioServer
+
+                        server = KleioServer.start(kleio_home=str(to_home), kleio_server_workers="1")
+                    continued = _continue_project(name, to_home, db_type, server)
+                    project["continued"] = {
+                        "sources": continued["sources_imported"],
+                        "identification_files": continued.get("identification_files_imported"),
+                    }
+                    project.update(
+                        {key: continued[key] for key in ("sources", "identification_files") if key in continued}
+                    )
                     if compare:
                         project.update(_check_project(name, to_home, db_type, mhk_users[name], connect))
                     continue
@@ -781,22 +859,100 @@ def _rebuild_project(
     files with the same name in different folders) and those that
     translated with errors are imported too: what is valid in them
     enters the database, and the errors are reported.
+
+    The wait for the translations has no limit of time: a project of a
+    few hundred files takes its quarter of an hour with one worker, and a
+    wait of ten minutes left most of them out of the database.
     """
     db = _open_project_database(name, to_home, db_type, server)
     try:
         sources = f"projects/{name}/sources"
-        db.update_from_sources(sources, match_path=True, with_translation_errors=True)
-        result = {"database": _database_location(db), "sources": _files_report(db, server, sources)}
+        outcome = db.update_from_sources(sources, match_path=True, with_translation_errors=True, max_wait=None)
+        result = {"database": _database_location(db), "sources": _files_report(db, server, sources, outcome["failed"])}
         if links_from != "none" and (to_home / "projects" / name / "identifications").is_dir():
-            identifications = f"projects/{name}/identifications"
-            db.update_from_sources(identifications, match_path=True, with_translation_errors=True)
-            result["identification_files"] = _files_report(db, server, identifications)
+            result["identification_files"] = _import_identifications(db, server, f"projects/{name}/identifications")
         result.update(_row_counts(db))
         if compare:
             result["identifications_check"] = _check_identifications(db, mhk_users, mhk_connection_string)
         return result
     finally:
         db.engine.dispose()
+
+
+def _continue_project(name: str, to_home: Path, db_type: str, server) -> dict:
+    """Import what a run of the migration left out, in a project already migrated
+
+    A run that ended before all the sources were in leaves them translated
+    but not imported, and the identification files imported with their links
+    to those sources missing. Only what was never imported is (and the
+    identification files that were imported with errors): a source changed
+    in the Timelink copy since is left alone.
+
+    Returns ``{sources, sources_imported, identification_files,
+    identification_files_imported}``, the two reports as after a rebuild.
+    """
+    db = _open_project_database(name, to_home, db_type, server)
+    try:
+        sources = f"projects/{name}/sources"
+        waiting = _count_by_import_status(db, server, sources, {"N"})
+        outcome = db.update_from_sources(
+            sources, match_path=True, with_translation_errors=True, max_wait=None, skip_updated=True
+        )
+        result = {"sources": _files_report(db, server, sources, outcome["failed"])}
+        result["sources_imported"] = waiting - _count_by_import_status(db, server, sources, {"N"})
+        if (to_home / "projects" / name / "identifications").is_dir():
+            report = _import_identifications(db, server, f"projects/{name}/identifications", left_over=True)
+            result["identification_files"] = report
+            result["identification_files_imported"] = report["imported"]
+        return result
+    finally:
+        db.engine.dispose()
+
+
+def _import_identifications(db, server, path: str, *, left_over: bool = False) -> dict:
+    """Import the identification files under ``path`` and report how they stand
+
+    A file can link an occurrence to a real person declared in a file the
+    server lists after it. Once all are in, the files whose import failed on
+    a real entity not found are imported a second time; they are named in
+    ``imported_again``.
+
+    With ``left_over`` (a project already migrated) the files imported with
+    errors are imported again too, and those changed since are left alone.
+    """
+    statuses = {"N", "E"} if left_over else {"N"}
+    waiting = _count_by_import_status(db, server, path, statuses)
+    again = {"with_import_errors": True, "skip_updated": True} if left_over else {}
+    outcome = db.update_from_sources(path, match_path=True, with_translation_errors=True, max_wait=None, **again)
+    imported_again = _files_waiting_for_a_real_entity(db, server, path)
+    for kfile in imported_again:
+        logging.info("Importing %s again: the real entities it lacked may be in now", kfile.path)
+        db.import_from_xml(kfile, kserver=server, return_stats=False)
+    report = _files_report(db, server, path, outcome["failed"])
+    report["imported_again"] = [kfile.path for kfile in imported_again]
+    report["imported"] = waiting - _count_by_import_status(db, server, path, statuses)
+    return report
+
+
+def _count_by_import_status(db, server, path: str, statuses: set) -> int:
+    """How many Kleio files under ``path`` the database has with one of these import statuses"""
+    files = get_import_status(db, server.get_translations(path=path, recurse=True), match_path=True)
+    return sum(1 for kfile in files if kfile.import_status is not None and kfile.import_status.value in statuses)
+
+
+def _files_waiting_for_a_real_entity(db, server, path: str) -> list:
+    """The files under ``path`` whose import failed on a real entity that was not there yet"""
+    from timelink.api.models import KleioImportedFile
+
+    with db.session() as session:
+        waiting = {
+            row.path
+            for row in session.query(KleioImportedFile.path).filter(
+                KleioImportedFile.path.like(f"{path}/%"),
+                KleioImportedFile.error_rpt.like("%Real entity%not found%"),
+            )
+        }
+    return [kfile for kfile in server.get_translations(path=path, recurse=True) if kfile.path in waiting]
 
 
 def _check_project(name: str, to_home: Path, db_type: str, mhk_users, mhk_connection_string) -> dict:
@@ -813,40 +969,77 @@ def _check_project(name: str, to_home: Path, db_type: str, mhk_users, mhk_connec
 #: how many files with problems a report lists
 MAX_LISTED_FILES = 20
 
+#: what the Kleio server writes in a report when it gives up on a file
+TRANSLATION_ABORTED = "TRANSLATION ABORTED"
 
-def _files_report(db, server, path: str) -> dict:
+
+def _aborted_translation(server, kfile) -> str | None:
+    """The first error of a translation the Kleio server gave up on; None when it went to the end
+
+    The server stops translating a file after some ten errors. Its error
+    count then says nothing of what was lost, which is the rest of the file:
+    the first error says where to look.
+    """
+    try:
+        report = server.get_report(kfile) or ""
+    except Exception:  # noqa: BLE001 - the report is a courtesy, not a reason to fail the migration
+        return None
+    if TRANSLATION_ABORTED not in report:
+        return None
+    for line in report.splitlines():
+        if line.startswith("ERROR:"):
+            return line[:300]
+    return ""
+
+
+def _files_report(db, server, path: str, failed=()) -> dict:
     """How the Kleio files under ``path`` stand after an import
 
-    ``{files, needs_translation, translation_errors, not_imported,
-    import_errors, problems: [{path, status, import_status, errors,
-    import_errors, problem}]}``. ``problems`` has the files that are not
-    in the database complete, the first ``MAX_LISTED_FILES`` of them.
+    ``{files, needs_translation, translation_errors, aborted, not_imported,
+    import_errors, import_failed, problems: [{path, status, import_status,
+    errors, import_errors, problem, aborted, first_error, import_error}]}``.
+    ``problems`` has the files that are not in the database complete, the
+    first ``MAX_LISTED_FILES`` of them; ``aborted`` counts those the Kleio
+    server gave up on, whose ``first_error`` says where to look;
+    ``import_failed`` those whose import raised (``failed``, as
+    :meth:`update_from_sources` reports them), with the exception.
     """
     files = get_import_status(db, server.get_translations(path=path, recurse=True), match_path=True)
+    crashes = {entry["path"]: entry["error"] for entry in failed}
     report = {
         "files": len(files),
         "needs_translation": 0,
         "translation_errors": 0,
+        "aborted": 0,
         "not_imported": 0,
         "import_errors": 0,
+        "import_failed": 0,
         "problems": [],
     }
     for kfile in sorted(files, key=lambda file: file.path):
         status = kfile.status.value if kfile.status is not None else None
         import_status = kfile.import_status.value if kfile.import_status is not None else None
         problems = []
+        first_error = None
         if status not in ("V", "W", "E"):
             report["needs_translation"] += 1
             problems.append("needs translation")
         elif status == "E":
             report["translation_errors"] += 1
             problems.append("translated with errors")
+            first_error = _aborted_translation(server, kfile)
+            if first_error is not None:
+                report["aborted"] += 1
         if import_status in ("N", "U"):
             report["not_imported"] += 1
             problems.append("not imported")
         elif import_status == "E":
             report["import_errors"] += 1
             problems.append("imported with errors")
+        import_error = crashes.get(kfile.path)
+        if import_error is not None and import_status == "N":
+            report["import_failed"] += 1
+            problems.append("import failed")
         if problems:
             report["problems"].append(
                 {
@@ -856,6 +1049,9 @@ def _files_report(db, server, path: str) -> dict:
                     "errors": kfile.errors,
                     "import_errors": kfile.import_errors,
                     "problem": "; ".join(problems),
+                    "aborted": first_error is not None,
+                    "first_error": first_error,
+                    "import_error": import_error if import_status == "N" else None,
                 }
             )
     report["files_with_problems"] = len(report["problems"])

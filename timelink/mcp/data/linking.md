@@ -201,7 +201,7 @@ and brings the identifications of each project over in this order:
 
 ```
 timelink migrate mhk --from ~/mhk-home --to ~/timelink-home
-                    [--projects a,b] [--dry-run]
+                    [--projects a,b] [--dry-run] [--with-extras]
                     [--links-from auto|exports|none]
                     [--missing-identifications report|add-missing|replace]
                     [--registry none|FILE] [--skip-users] [--skip-rebuild]
@@ -213,9 +213,22 @@ identification file. `--missing-identifications report` (the default)
 prints the offer: at a terminal the command then asks whether to import
 now and in which mode; otherwise it prints the two commands, which are
 the same command run again with `--missing-identifications
-add-missing` or `replace`. A project already migrated is kept as it is
-on a second run — nothing is copied or rebuilt again — so only the
-comparison and the import take place.
+add-missing` or `replace`. Each project comes with its notebooks and
+inferences; `--with-extras` adds its `extras`, `etc` and `mappings`
+folders. A project already migrated is kept as it is on a second run —
+nothing is copied or rebuilt again, but for the notebooks and
+inferences it has not yet (none there is overwritten). What an earlier
+run left out is imported first (only what was never imported: a source
+changed in the Timelink copy since is left alone), then the comparison
+and the import take place.
+
+**Translations the Kleio server gives up on.** The server stops
+translating a file after some ten errors, and the rest of the file is
+lost: a single unclosed quote in an identification file took 788 of its
+990 real persons away. The report says of such a file that the server
+gave up on it and prints the first error, which says where to look —
+the cause can be a few lines above it. A file whose import raised is
+reported with the exception.
 
 **Names in the machine project registry.** The migrated project takes the
 name of the MHK project, `PROJECT` — the `project` part of `project/name`
