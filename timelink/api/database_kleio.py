@@ -16,7 +16,11 @@ from timelink.api.models.system import KleioImportedFileSchema
 from timelink.kleio import KleioFile, KleioServer, import_status_enum
 from timelink.kleio.importer import import_from_xml
 
-from .database_utils import get_import_status, last_imported_by_name
+from .database_utils import get_import_status, last_imported_by_name, translation_location
+
+#: seconds after which a requested translation that never left "needs
+#: translation", while no other requested file is in progress, is asked for again
+TRANSLATION_START_TIMEOUT = 15
 
 
 class DatabaseKleioMixin:
@@ -256,15 +260,11 @@ class DatabaseKleioMixin:
                 with self.session() as session:
                     try:
                         logging.info("Importing %s", kfile.path)
+                        spec, options = translation_location(kfile, self.kserver)
                         stats = import_from_xml(
-                            kfile.xml_url,
+                            spec,
                             session=session,
-                            options={
-                                "return_stats": True,
-                                "kleio_token": self.kserver.get_token(),
-                                "kleio_url": self.kserver.get_url(),
-                                "mode": "TL",
-                            },
+                            options={"return_stats": True, "mode": "TL", **options},
                         )
                         logging.debug("Imported %s: %s", kfile.path, stats)
                         time.sleep(1)
@@ -289,6 +289,8 @@ class DatabaseKleioMixin:
         that watch and would be silently skipped at import time. Files observed to
         revert from P/Q back to T are retried once; files that fail again, end with
         translation errors, or do not finish before max_wait are logged as errors.
+        A requested file that never leaves "T" while nothing else is in progress
+        is requested again once after ``TRANSLATION_START_TIMEOUT`` seconds.
 
         Statuses are polled with a single server call per iteration (scoped to
         ``source_path``), so polling cost stays constant no matter how many
@@ -310,11 +312,14 @@ class DatabaseKleioMixin:
         pending = set(paths)
         active = set()  # files ever seen in P or Q since last (re)request
         retried = set()
+        requested_again = set()
+        requested = {rpath: time.time() for rpath in paths}
         deadline = time.time() + max_wait
         logging.debug("Waiting for translations to finish")
         while pending and time.time() < deadline:
             listing = self.kserver.get_translations(path=source_path, recurse=source_recurse)
             statuses = {kfile.path: kfile.status.value for kfile in listing}
+            now = time.time()
             for rpath in list(pending):
                 status = statuses.get(rpath)
                 if status in {"P", "Q"}:
@@ -330,6 +335,7 @@ class DatabaseKleioMixin:
                     if rpath not in retried:
                         retried.add(rpath)
                         active.discard(rpath)
+                        requested[rpath] = now
                         logging.warning("Translation of %s failed; retrying", rpath)
                         self.kserver.translate(rpath, recurse="no", spawn="no")
                     else:
@@ -338,8 +344,24 @@ class DatabaseKleioMixin:
                             "Translation of %s failed twice; file will not be imported",
                             rpath,
                         )
-                # "T" or absent from the listing, and never active: job not yet
-                # registered on the server; keep waiting
+                elif (
+                    status in (None, "T")
+                    and rpath not in active
+                    and rpath not in requested_again
+                    and not pending & active
+                    and now - requested[rpath] >= TRANSLATION_START_TIMEOUT
+                ):
+                    # nothing is in progress and this one never left "needs
+                    # translation": its request did not start it (seen for a
+                    # file asked for right after a long batch; asking again
+                    # translated it in seconds). Ask once more.
+                    requested_again.add(rpath)
+                    requested[rpath] = now
+                    logging.warning("Translation of %s did not start; requesting it again", rpath)
+                    self.kserver.translate(rpath, recurse="no", spawn="no")
+                # "T" or absent from the listing, and never active, while other
+                # files are in progress or the request is still fresh: job not
+                # yet registered on the server; keep waiting
             if pending:
                 time.sleep(1)
         for rpath in sorted(pending):
@@ -357,15 +379,16 @@ class DatabaseKleioMixin:
             kserver (KleioServer, optional): Kleio server to use for import. Defaults to None.
             return_stats (bool, optional): Return import stats. Defaults to True.
         """
-        if isinstance(file, KleioFile):
-            path = file.xml_url
-        else:
-            path = file
-
         if kserver is None:
             kserver = self.kserver
         if kserver is None:
             raise ValueError("No kleio server attached to this database. Attach kleio server or provide one in call.")
+        options = {"return_stats": return_stats, "mode": "TL"}
+        if isinstance(file, KleioFile):
+            path, at_server = translation_location(file, kserver)
+            options.update(at_server)
+        else:
+            path = file
         # TODO: #18 expose import_from_xml in TimelinkDatabase
         stats = None
         with self.session() as session:
@@ -373,12 +396,7 @@ class DatabaseKleioMixin:
                 stats = import_from_xml(
                     path,
                     session=session,
-                    options={
-                        "return_stats": return_stats,
-                        "kleio_token": kserver.get_token(),
-                        "kleio_url": kserver.get_url(),
-                        "mode": "TL",
-                    },
+                    options=options,
                 )
             except Exception as e:
                 session.rollback()

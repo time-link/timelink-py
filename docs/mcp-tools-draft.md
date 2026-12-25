@@ -101,7 +101,10 @@ files, so projects whose sources were never imported are listed too
 (`has_database` and `databases` show the gap). Each entry carries a
 `source` field: `home` (discovery under the root) or `registry`
 (registered anywhere on the machine via `timelink project add`); a
-project both discovered and registered appears once, as `registry`.
+project both discovered and registered appears once, as `registry`. An
+entry named `mhk-PROJECT` is the folder of a legacy MHK home, renamed so
+by `timelink migrate mhk` (§3.1b): the plain name is then the migrated
+project.
 Orientation entry point: this first, then `list_databases` for the
 databases.
 
@@ -128,12 +131,26 @@ project, and sqlite files under it are counted in
 Read-only advisory view of a legacy MHK home: what
 `timelink migrate mhk --dry-run` would do, without touching anything.
 For each project under the home's `sources/` (nested git-submodule
-subprojects included): the identification exports available and the
-link-migration strategy that applies (`exports` | `mariadb` | `none`).
-MHK users are listed with level, database and whether a password is
-set — **password hashes are never returned**. Use it to advise a user
-planning a migration; running the migration is a CLI operation, not a
-tool.
+subprojects included): the identification files it has, the
+link-migration strategy that applies (`exports` | `mariadb` | `none`)
+and `link_plan`, a sentence saying how its identifications are taken.
+The migration imports the identification files of the project, then
+compares the result with the MHK database and, for what the files left
+behind, offers to import it straight from the database (`add-missing`
+or `replace`; see `linking.md` §6). Each identification file says in its
+header which MHK database and user it was generated from: `ident_from`
+gives it per file, and `ident_from_other` the files that come from none
+of the MHK users of the project — in an old home a file is often from a
+database or a user that no longer exists, and the migration then reports
+the identifications of the current database as missing. For a project
+whose name the project registry has for another folder, `registry_plan`
+is `{path, legacy_name}`: the entry of a folder of the MHK home is
+renamed `mhk-<name>` and the migrated project takes the plain name; an
+entry of any other folder is left and the migrated project stays
+unregistered. MHK users are
+listed with level, database and whether a password is set — **password
+hashes are never returned**. Use it to advise a user planning a
+migration; running the migration is a CLI operation, not a tool.
 
 | Param | Type | Default | Notes |
 |---|---|---|---|
@@ -142,8 +159,9 @@ tool.
 Library calls: `timelink.mhk.migrate.scan_mhk_home(root)`.
 
 Returns: `{mhk_home, projects: [{name, path, inside, ident_exports,
-link_strategy, users, dbnames}], users: [{name, level, dbname,
-sources_base_dir, password_set}], mariadb_available}`.
+ident_from, ident_from_other, registry_plan, link_strategy, link_plan,
+users, dbnames}], users: [{name, level, dbname, sources_base_dir,
+password_set}], mariadb_available}`.
 
 #### 3.2 `list_databases`
 
@@ -821,6 +839,17 @@ decisions.
    identified. Identity became readable (§3.21–3.22) and stays
    read-only: links belong to users and the server has no user identity,
    so `same_as` writes remain out of scope (§5).
+11. **Registry names of projects migrated from MHK (2026-12-23).** The
+   MHK projects are often in the machine registry already, under their
+   MHK folders, and the migrated project needs their name for its
+   `project/name` references. Convention: the migrated project takes the
+   plain name, and the entry of the MHK folder is renamed `mhk-<name>`
+   and keeps its path — `mhk-china-coimbra/<db>` is the MHK folder's
+   database, `china-coimbra/<db>` the migrated project's. A name
+   registered for a folder outside the MHK home is not touched: the
+   project migrates and stays unregistered, which the report says. The
+   dry run and `scan_mhk_home` (`registry_plan`) show the names concerned
+   before anything is renamed.
 10. **Meta-relations get direct tools (2026-12-02).** `function-in-act`
    and `identification` are unlike the relations between named entities
    and deserve direct questions rather than a wider relation search: the

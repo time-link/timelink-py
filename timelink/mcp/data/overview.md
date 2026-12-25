@@ -43,6 +43,10 @@ and makes it searchable by attribute, name and relation.
    `wait_for_translations` (re-invoke while `still_pending`) →
    `import_from_sources` → `get_import_status`; read failures with
    `get_translation_report` / `get_import_report`.
+4. Migrate a legacy MHK home: `scan_mhk_home` shows the plan; the
+   migration is the command `timelink migrate mhk`, which imports the
+   identification files, compares the result with the MHK database and
+   offers to import what the files left behind (`linking` §6).
 
 Tabular tools page with `row_limit`/`offset` and return `next_offset`
 when more rows exist.
@@ -53,6 +57,6 @@ when more rows exist.
 
 - `structure` — tables and views, ids, dates, wildcards, recipes.
 - `linking` — occurrences vs real entities, identity relations, links,
-  statuses and users.
+  statuses and users; migrating identifications from MHK.
 - `strategies` — the canonical query playbooks, tool call by tool call,
   and what the Python package offers beyond these tools.

@@ -159,12 +159,36 @@ def scan_mhk_home(mhk_home: str | None = None) -> dict:
 
     Read-only advisory view of `timelink migrate mhk --dry-run`: for
     each project under the home's ``sources/`` (nested git-submodule
-    subprojects included) it reports the identification exports
-    available, the link-migration strategy that applies (exports |
-    mariadb | none) and the MHK users attached to it; users are listed
-    with level, database and whether a password is set — **password
-    hashes are never returned**. Use this to advise a user planning a
-    migration; the migration itself is a CLI operation, not a tool.
+    subprojects included) it reports the identification files it has,
+    how the migration takes its identifications and what it does with
+    them, in ``link_plan`` in so many words, and the MHK users attached
+    to it; users are listed with level, database and whether a password
+    is set — **password hashes are never returned**.
+
+    ``link_strategy`` is ``exports`` when the project has identification
+    files: they are imported, then the result is compared with the MHK
+    database, and what the files left behind is offered for import
+    straight from it; ``mariadb`` when it has none and MHK is installed
+    (whatever identifications it has are in the database, and are offered
+    the same way); ``none`` otherwise. Use this to advise a user planning
+    a migration; the migration itself is a CLI operation, not a tool (see
+    the ``linking`` guide).
+
+    ``ident_from`` gives, per identification file, the MHK database and
+    user it says it was generated from, and ``ident_from_other`` the files
+    that come from none of the MHK users of the project: in an old home a
+    file is often from a database, or a user, that no longer exists, and
+    the migration then reports the identifications of the current database
+    as missing.
+
+    ``registry_plan`` is there for a project whose name the machine
+    project registry has for another folder, as it often does for MHK
+    projects: ``{path, legacy_name}``, where ``legacy_name`` is the name
+    that entry gets, ``mhk-<name>``, when the folder is in the MHK home —
+    the migrated project takes the plain name — or None when it is
+    anywhere else, and the migrated project then stays out of the
+    registry. It is what the migration does to the standard registry for
+    a migration to ``~/timelink-home``.
 
     Args:
         mhk_home: path to the MHK home; None uses the installed MHK
@@ -172,12 +196,20 @@ def scan_mhk_home(mhk_home: str | None = None) -> dict:
 
     Returns:
         ``{mhk_home, projects: [{name, path, inside, ident_exports,
-        link_strategy, users, dbnames}], users: [{name, level, dbname,
+        ident_from, ident_from_other, registry_plan, link_strategy,
+        link_plan, users, dbnames}], users: [{name, level, dbname,
         sources_base_dir, password_set}], mariadb_available}``.
     """
     from pathlib import Path
 
-    from timelink.mhk.migrate import _link_strategy, scan_mhk_home as scan
+    from timelink.mhk.migrate import (
+        _link_strategy,
+        _project_mhk_users,
+        files_from_elsewhere,
+        link_plan,
+        registry_outlook,
+        scan_mhk_home as scan,
+    )
     from timelink.mhk.utilities import get_mhk_env, is_mhk_installed
 
     if mhk_home is None:
@@ -198,6 +230,13 @@ def scan_mhk_home(mhk_home: str | None = None) -> dict:
         user["password_set"] = bool(user.pop("password_hash"))
     for project in result["projects"]:
         project["link_strategy"] = _link_strategy(project, "auto", result["mariadb_available"])
+        project["link_plan"] = link_plan(project["link_strategy"], project)
+        project["ident_from_other"] = files_from_elsewhere(project["ident_from"], _project_mhk_users(project, result))
+        plan = registry_outlook(
+            project["name"], Path("~/timelink-home").expanduser() / "projects" / project["name"], home_path, None
+        )
+        if plan:
+            project["registry_plan"] = plan
     return result
 
 
@@ -208,12 +247,22 @@ def register(mcp) -> None:
         description=(
             "Inspect a legacy MHK home (read-only) and report what a migration "
             "to a Timelink home would do: the projects under its sources/ "
-            "(with identification exports available and the link-migration "
-            "strategy: exports|mariadb|none) and the MHK users with their "
-            "levels and databases — password hashes are never returned. Use "
-            "it to advise on migration; running the migration is a CLI "
-            "command (timelink migrate mhk), not a tool. Params: mhk_home "
-            "(path; default: the installed MHK home of this machine)."
+            "(with the identification files each one has and where each says it "
+            "was generated from — ident_from, and ident_from_other for the files "
+            "from another MHK database or user than the project's, common in old "
+            "homes — the link-migration strategy exports|mariadb|none and "
+            "link_plan, a sentence on how its identifications are taken: the "
+            "files first, then a comparison with the MHK database that offers to "
+            "import what the files left behind; and registry_plan for a project "
+            "whose name the project registry has for another folder: the entry of "
+            "a folder of this MHK home is renamed mhk-<name> and the migrated "
+            "project takes the plain name, an entry of any other folder is left "
+            "and the migrated project stays unregistered) "
+            "and the MHK users with their levels and databases — password hashes "
+            "are never returned. Use it to advise on migration; running the "
+            "migration is a CLI command (timelink migrate mhk), not a tool — see "
+            "the linking guide. Params: mhk_home (path; default: the installed "
+            "MHK home of this machine)."
         ),
     )(_wrapped(scan_mhk_home))
     mcp.tool(

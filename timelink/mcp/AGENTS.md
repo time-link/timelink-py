@@ -8,7 +8,7 @@ says where each piece is and how the server is put together.
 |---|---|---|
 | `overview.md` | server `instructions` at connect; the default of `timelink_guide` | what the data means, the workflows, the topic index |
 | `db-structure.md` | `timelink_guide(topic="structure")`; `timelink://schema/{database}` | conceptual model, tables, views, conventions, recipes |
-| `linking.md` | `timelink_guide(topic="linking")` | occurrences vs real entities, identity relations, links, statuses, users |
+| `linking.md` | `timelink_guide(topic="linking")` | occurrences vs real entities, identity relations, links, statuses, users, migrating identifications from MHK |
 | `strategies.md` | `timelink_guide(topic="strategies")` | the canonical query playbooks; the Python package beyond the tools |
 
 Every topic is also a static resource at `timelink://guide/<topic>`.
@@ -28,7 +28,7 @@ instead of asking for huge pages; the server caps pages at
 | You want to… | Tool |
 |---|---|
 | See which projects exist (including ones with no database yet) | `list_projects` |
-| Advise on migrating a legacy MHK home | `scan_mhk_home` (read-only; the migration itself is the `timelink migrate mhk` CLI) |
+| Advise on migrating a legacy MHK home | `scan_mhk_home` (read-only; the migration itself is the `timelink migrate mhk` CLI — it imports the identification files, compares the result with the MHK database and offers to import what the files left behind: `linking.md` §6) |
 | See which databases exist | `list_databases` → `db_info` → `db_schema` |
 | Know how much of a database is identified | `db_info` → `identity`, and read its `note` |
 | Know which attribute types exist | `attribute_types` — the first step of every attribute search |
@@ -57,7 +57,10 @@ configured home, the server unions the machine registry
 projects scattered anywhere on the disk appear in `list_projects` with
 `source: registry` and their databases are reachable by their
 registered `project/name`. The update pipeline only serves projects
-under the configured home's Kleio server.
+under the configured home's Kleio server. Entries named `mhk-PROJECT`
+are the folders of a legacy MHK home: `timelink migrate mhk` renames
+them so when it migrates the project of that name, and the plain name
+is then the migrated project (`linking.md` §6).
 
 **Database names in multi-project homes.** `list_databases` searches the
 whole timelink home recursively, so the same database name can exist in
@@ -143,4 +146,5 @@ if a description or the guide says so.
 
 Deliberately absent: raw SQL `query` (use the curated tools), write
 operations other than the import pipeline (the identity tools are
-read-only), and network generation.
+read-only; importing identifications from an MHK database belongs to the
+`timelink migrate mhk` CLI), and network generation.

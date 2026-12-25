@@ -39,6 +39,7 @@ current_working_directory = os.getcwd()
 SINGLE_PROJECT_DIRECTORY_REPO = "https://github.com/time-link/timelink-project-template.git"
 MULTI_PROJECT_DIRECTORY_REPO = "https://github.com/time-link/timelink-home-template.git"
 TIMELINK_ENV_PATH = Path.home() / ".timelink" / ".env"
+DEFAULT_TIMELINK_HOME = Path("~/timelink-home").expanduser()
 
 # We use Typer https://typer.tiangolo.com
 app = typer.Typer(help=f"Timelink and MHK manager {version}")
@@ -236,31 +237,229 @@ def create_upgrade(
 # ================================================
 
 
+def _files_line(label: str, files: dict) -> str:
+    """``label: 12 files, all imported``, or what keeps them from being all imported"""
+    count = files["files"]
+    line = f"{label}: {count} file{'' if count == 1 else 's'}"
+    if count == 0:
+        return line
+    if files["files_with_problems"] == 0:
+        return f"{line}, all imported"
+    return (
+        f"{line}, {count - files['files_with_problems']} imported complete;"
+        f" {files['needs_translation']} to translate, {files['translation_errors']} translated with errors,"
+        f" {files['not_imported']} not imported, {files['import_errors']} imported with errors"
+    )
+
+
+def _problem_lines(files: dict) -> list[str]:
+    """One line per Kleio file that is not in the database complete"""
+    lines = []
+    for problem in files["problems"]:
+        detail = [problem["problem"]]
+        if problem["errors"]:
+            detail.append(f"{problem['errors']} translation errors")
+        if problem["import_errors"]:
+            detail.append(f"{problem['import_errors']} import errors")
+        lines.append(f"      {problem['path']}: {', '.join(detail)}")
+    if files["files_with_problems"] > len(files["problems"]):
+        more = files["files_with_problems"] - len(files["problems"])
+        lines.append(f"      ... and {more} more")
+    return lines
+
+
+def _check_line(check: dict) -> str:
+    """How the identifications of one MHK user stand in the migrated database"""
+    where = f"MHK database {check['database']}, user {check['user']}"
+    if "error" in check:
+        return f"identifications in {where}: NOT COMPARED ({check['error']})"
+    original, imported = check["original"], check["imported"]
+    line = (
+        f"identifications in {where}: real entities {imported['real_entities']}/{original['real_entities']},"
+        f" links {imported['links']}/{original['links']} imported"
+    )
+    elsewhere = check["links_to_occurrences_not_in_database"]
+    if elsewhere:
+        from timelink.mhk.migrate import count_and_noun
+
+        line += (
+            f"; {count_and_noun(elsewhere, 'link')} to occurrences that are not in this database"
+            f" ({check['links_dangling_in_mhk']} of them dangling in MHK too)"
+        )
+    if check["missing"]["real_entities"] or check["missing"]["links"]:
+        line += "; some are missing, see below"
+    return line
+
+
+def _planned_project_lines(project: dict) -> str:
+    from timelink.mhk.migrate import describe_origin, link_plan
+
+    line = f"  {project['name']}  links: {project['link_strategy']}  ident exports: {len(project['ident_exports'])}"
+    if project["users"]:
+        line += f"  users: {','.join(project['users'])}"
+    lines = [line + f"\n    {link_plan(project['link_strategy'], project)}"]
+    for name, origin in project.get("ident_from", {}).items():
+        note = f"    identification file {name}: generated from {describe_origin(origin)}"
+        if not project["users"]:
+            note += "; the project has no MHK user, so nothing is compared with it"
+        elif name in project.get("ident_from_other", []):
+            note += " — not a database and user of this project"
+        lines.append(note)
+    if project.get("registry_plan"):
+        lines.append(_registry_plan_line(project["name"], project["registry_plan"]))
+    return "\n".join(lines)
+
+
+def _registry_plan_line(name: str, plan: dict) -> str:
+    """What the registry has under a project's name, and what the migration does about it"""
+    if plan["legacy_name"]:
+        return (
+            f"    registry: '{name}' is registered for {plan['path']}, a folder of this MHK home;"
+            f" the migrated project takes the name and that entry becomes '{plan['legacy_name']}'"
+        )
+    return (
+        f"    registry: '{name}' is registered for {plan['path']}, which is not in this MHK home:"
+        " the migrated project will not be registered"
+    )
+
+
+def _migrated_project_lines(project: dict) -> str:
+    lines = [f"  {project['name']}"]
+    if project.get("already_migrated"):
+        lines[0] += "  already migrated, kept"
+    copied = project.get("files_copied") or {}
+    if copied:
+        lines[0] += (
+            f"  sources: {copied.get('sources', 0)}"
+            f"  structures: {copied.get('structures', 0)}"
+            f"  idents: {copied.get('identifications', 0)}"
+        )
+    for key, label in (("sources", "sources"), ("identification_files", "identification files")):
+        if key in project:
+            lines.append("    " + _files_line(label, project[key]))
+            lines.extend(_problem_lines(project[key]))
+    if "entities" in project:
+        lines.append(
+            f"    entities: {project['entities']}  persons: {project['persons']}"
+            f"  rentities: {project['rentities']}  links: {project['links']}"
+        )
+    for check in project.get("identifications_check") or []:
+        lines.append("    " + _check_line(check))
+    registry = project.get("registry")
+    if registry and not registry["registered"]:
+        lines.append(f"    registry: not registered ({registry['reason']})")
+    elif registry and registry.get("legacy_name"):
+        lines.append(
+            f"    registry: registered as {project['name']}; the entry for the MHK folder"
+            f" {registry['legacy_path']} is now '{registry['legacy_name']}'"
+        )
+    return "\n".join(lines)
+
+
+def _someone_is_there_to_answer() -> bool:
+    """Whether the command is being run from a terminal, and so can ask"""
+    return sys.stdin.isatty()
+
+
+def _imported_line(result: dict) -> str:
+    if "error" in result:
+        return f"ERROR importing: {result['error']}"
+    after = result["after"]
+    return (
+        f"imported ({result['mode']}): {result['real_entities_created']} real entities created,"
+        f" {result['real_entities_replaced']} replaced; {result['links_created']} links created,"
+        f" {result['links_replaced']} replaced; now {after['imported']['links']}/{after['original']['links']} links"
+    )
+
+
+def _echo_identifications_offer(report: dict) -> None:
+    offer = report.get("identifications_offer") or []
+    if not offer:
+        return
+    typer.echo("")
+    typer.echo("Identifications in the MHK database that were not migrated:")
+    for entry in offer:
+        lines = entry["message"].splitlines()
+        if "imported" in entry:
+            lines = lines[:1]  # what was missing; the ways to import it are past
+        for line in lines:
+            typer.echo(f"  {line}")
+        if "imported" in entry:
+            typer.echo(f"    {_imported_line(entry['imported'])}")
+
+
 @migrate_app.command("mhk")
 def migrate_mhk(
-    from_home: Optional[Path] = typer.Option(None, "--from", help="The MHK home to migrate (default: the installed MHK home)"),  # noqa: B008
-    to_home: Path = typer.Option(Path("~/timelink-home").expanduser(), "--to", help="The target Timelink home"),  # noqa: B008
-    projects: Optional[str] = typer.Option(None, "--projects", help="Comma-separated project names; default all"),  # noqa: B008
+    from_home: Optional[Path] = typer.Option(  # noqa: B008
+        None, "--from", help="The MHK home to migrate (default: the installed MHK home)"
+    ),
+    to_home: Path = typer.Option(DEFAULT_TIMELINK_HOME, "--to", help="The target Timelink home"),  # noqa: B008
+    projects: Optional[str] = typer.Option(  # noqa: B008
+        None, "--projects", help="Comma-separated project names; default all"
+    ),
     dry_run: bool = typer.Option(False, "--dry-run", help="Show the migration plan and change nothing"),  # noqa: B008
-    with_extras: bool = typer.Option(False, "--with-extras", help="Also copy notebooks/inferences/extras/etc/mappings"),  # noqa: B008
-    links_from: str = typer.Option("auto", "--links-from", help="Linking migration source: auto|exports|mariadb|none"),  # noqa: B008
+    with_extras: bool = typer.Option(  # noqa: B008
+        False, "--with-extras", help="Also copy notebooks/inferences/extras/etc/mappings"
+    ),
+    links_from: str = typer.Option(  # noqa: B008
+        "auto",
+        "--links-from",
+        help=(
+            "Where the identifications come from: auto = the identification files of each project, "
+            "then a check against the MHK database; exports = the files only; none = no identifications"
+        ),
+    ),
+    missing_identifications: str = typer.Option(  # noqa: B008
+        "report",
+        "--missing-identifications",
+        help=(
+            "For the identifications the MHK database has and the files did not bring over: "
+            "report = say so, with the command to import them; "
+            "add-missing = import them, adding only what is missing; "
+            "replace = import them, also replacing what the files brought"
+        ),
+    ),
     skip_users: bool = typer.Option(False, "--skip-users", help="Do not migrate users"),  # noqa: B008
-    skip_rebuild: bool = typer.Option(False, "--skip-rebuild", help="Copy files but do not rebuild databases"),  # noqa: B008
-    db_type: str = typer.Option("sqlite", "--db-type", help="sqlite or postgres for the rebuilt databases"),  # noqa: B008
+    skip_rebuild: bool = typer.Option(  # noqa: B008
+        False, "--skip-rebuild", help="Copy files but do not rebuild databases"
+    ),
+    db_type: str = typer.Option(  # noqa: B008
+        "sqlite", "--db-type", help="sqlite or postgres for the rebuilt databases"
+    ),
+    registry: Optional[str] = typer.Option(  # noqa: B008
+        None,
+        "--registry",
+        help=(
+            "Project registry file to register the migrated projects in (default: ~/.timelink/projects.json); "
+            "'none' leaves the registry as it is"
+        ),
+    ),
 ):
     """Migrate an MHK home to a Timelink multi-project home.
 
     For each project under <from>/sources: scaffold it under <to>/projects
-    with the standard layout, copy Kleio sources, structures and
-    identification exports, rebuild the database from the sources
-    (Kleio server, Docker) and import the identification files — which
-    restores the linking information (real entities and links).
+    with the standard layout, copy Kleio sources, structures and the
+    identification files, rebuild the database from the sources
+    (Kleio server, Docker) and import the identification files, which
+    restores the linking information (real entities and links). The
+    result is then compared with the original MHK database: identifications
+    there that the files did not bring over are reported, and can be
+    imported directly from the database, with --missing-identifications
+    or at the prompt.
     Users under <from>/users are migrated with their password hashes;
     MHK passwords keep working and are rehashed on first login.
 
+    A project already migrated to <to> is kept as it is, so the command
+    can be run again. The migrated projects are registered in the machine
+    project registry under the names of the MHK projects, unless
+    --registry none. Where a name is registered for the project's folder
+    in the MHK home, that entry is renamed mhk-<name> and keeps pointing
+    there; a name registered for any other folder is reported, and the
+    project migrates all the same. The dry run shows what the registry
+    has under each name.
     Use --dry-run first to review the plan.
     """
-    from timelink.mhk.migrate import migrate_mhk_home
+    from timelink.mhk.migrate import LINKS_FROM, import_offered_identifications, migrate_mhk_home
 
     if from_home is None:
         if not is_mhk_installed():
@@ -271,18 +470,28 @@ def migrate_mhk(
         if from_home is None or not from_home.is_dir():
             typer.echo("Error: could not determine the installed MHK home; pass --from explicitly.", err=True)
             raise typer.Exit(code=1)
-    if links_from not in ("auto", "exports", "mariadb", "none"):
-        typer.echo(f"Error: --links-from must be auto|exports|mariadb|none, got {links_from}", err=True)
+    if links_from not in LINKS_FROM:
+        typer.echo(f"Error: --links-from must be {'|'.join(LINKS_FROM)}, got {links_from}", err=True)
         raise typer.Exit(code=1)
+
+    registry_path: Optional[Path] = None
+    register = True
+    if registry is not None and registry.strip().lower() == "none":
+        register = False
+    elif registry is not None:
+        registry_path = Path(registry).expanduser()
 
     try:
         report = migrate_mhk_home(
             from_home,
             to_home,
-            projects=[p.strip() for p in projects.split(",")] if projects else None,
+            projects=[p.strip() for p in projects.split(",") if p.strip()] if projects else None,
             dry_run=dry_run,
             with_extras=with_extras,
             links_from=links_from,
+            missing_identifications=missing_identifications,
+            registry_path=registry_path,
+            register=register,
             skip_users=skip_users,
             skip_rebuild=skip_rebuild,
             db_type=db_type,
@@ -298,28 +507,15 @@ def migrate_mhk(
     for project in report["projects"]:
         if "error" in project:
             typer.echo(f"  {project['name']}: ERROR {project['error']}")
-            continue
-        line = f"  {project['name']}"
-        if dry_run:
-            line += f"  links: {project['link_strategy']}  ident exports: {len(project['ident_exports'])}"
-            if project["users"]:
-                line += f"  users: {','.join(project['users'])}"
+        elif dry_run:
+            typer.echo(_planned_project_lines(project))
         else:
-            copied = project.get("files_copied", {})
-            line += (
-                f"  sources: {copied.get('sources', 0)}"
-                f"  structures: {copied.get('structures', 0)}"
-                f"  idents: {copied.get('identifications', 0)}"
-            )
-            if "entities" in project:
-                line += (
-                    f"  | entities: {project['entities']}"
-                    f"  rentities: {project['rentities']}"
-                    f"  links: {project['links']}"
-                )
-            if "generated_exports" in project:
-                line += f"  | exports generated: {len(project['generated_exports'])}"
-        typer.echo(line)
+            typer.echo(_migrated_project_lines(project))
+    for duplicate in report.get("duplicate_projects", []):
+        typer.echo(
+            f"  Note: {duplicate['name']} was also found in {duplicate['path']};"
+            f" migrated from {duplicate['kept']} only."
+        )
     if report["users"]:
         typer.echo("")
         if dry_run:
@@ -339,6 +535,30 @@ def migrate_mhk(
                     f", password {'migrated' if user['password_migrated'] else 'not set'}"
                     f", projects: {','.join(user['projects']) or '—'}"
                 )
+    if not dry_run and links_from == "auto" and not report.get("mhk_database_checked"):
+        typer.echo("")
+        if skip_rebuild:
+            typer.echo("No database was rebuilt (--skip-rebuild): the MHK databases were not compared.")
+        else:
+            typer.echo(
+                "The MHK databases were not compared with the migrated identifications"
+                " (MHK is not installed on this machine)."
+            )
+    _echo_identifications_offer(report)
+
+    # the offer, taken on the spot when someone is there to take it
+    if report.get("identifications_offer") and missing_identifications == "report" and _someone_is_there_to_answer():
+        typer.echo("")
+        if typer.confirm("Import them now, directly from the MHK database?", default=False):
+            choice = typer.prompt(
+                "How: (a) add only what is missing  (r) also replace what the identification files brought",
+                default="a",
+            )
+            mode = "replace" if choice.strip().lower().startswith("r") else "add-missing"
+            import_offered_identifications(report, to_home, mode, db_type=db_type)
+            typer.echo("")
+            _echo_identifications_offer(report)
+
     if report["errors"]:
         typer.echo("")
         typer.echo("Errors:")

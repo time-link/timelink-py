@@ -19,8 +19,10 @@ Functions:
         completed import of each file.
 
 """
+
 from __future__ import annotations
 from datetime import timezone
+from pathlib import Path
 import os
 import random
 import string
@@ -90,9 +92,35 @@ def _completed_after(imported, known) -> bool:
     return known.imported is None or imported.imported > known.imported
 
 
-def get_import_status(
-    db: TimelinkDatabase, kleio_files: List[KleioFile], match_path=False
-) -> List[KleioFile]:
+def translation_location(kfile: KleioFile, kserver) -> tuple[str, dict]:
+    """Where the import reads the translation of a Kleio file, and the options it needs.
+
+    ``(path, options)``: the translation file on this machine and no options
+    when the Kleio home is here, which is the case for a server run in Docker
+    on it; else the url of the file at the server, with ``kleio_url`` and
+    ``kleio_token`` among the options.
+
+    The server serves its exports by file name over http, and a name with a
+    non-ASCII character in decomposed form (an accented letter, as macOS
+    writes it) comes back as an empty document; the file itself is fine.
+
+    Args:
+        kfile: the file, as the server lists it (``path`` relative to the home).
+        kserver: the Kleio server that translated it.
+
+    Returns:
+        the path or url to give :func:`timelink.kleio.importer.import_from_xml`,
+        and the options to add to its ``options``.
+    """
+    home = kserver.get_kleio_home()
+    if kfile.path and home:
+        local = Path(home).expanduser().joinpath(kfile.path).with_suffix(".xml")
+        if local.is_file():
+            return str(local), {}
+    return kfile.xml_url, {"kleio_url": kserver.get_url(), "kleio_token": kserver.get_token()}
+
+
+def get_import_status(db: TimelinkDatabase, kleio_files: List[KleioFile], match_path=False) -> List[KleioFile]:
     """Determine the import status of Kleio files by comparing with the database.
 
     Compares the provided Kleio files with previously imported files in the database
@@ -144,18 +172,13 @@ def get_import_status(
             )
 
     for path, file in valid_files_dict.items():
-        if (
-            path not in imported_files_dict
-            or file.translated is None  # noqa: W503
-        ):
+        if path not in imported_files_dict or file.translated is None:  # noqa: W503
             file.import_status = import_status_enum.N
         elif imported_files_dict[path].imported is None:
             # if a reimport of a previous imported file fails its
             # imported date will be None and it needs reimport
             file.import_status = import_status_enum.N
-        elif file.translated > imported_files_dict[path].imported.replace(
-            tzinfo=timezone.utc
-        ):
+        elif file.translated > imported_files_dict[path].imported.replace(tzinfo=timezone.utc):
             file.import_status = import_status_enum.U
         else:
             file.import_errors = imported_files_dict[path].nerrors

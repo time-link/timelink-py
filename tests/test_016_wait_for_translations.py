@@ -8,6 +8,10 @@ Observed failure mode these tests lock in (kleio-server 12.9.588): a failed
 translation reverts the file to status "T" instead of a terminal state
 (trace: T -> P -> T -> P -> E), which the old P/Q-only wait loop turned
 into a silent skip. See issue #96.
+
+A second one: a request that starts no job at all, seen for a file asked
+for right after a long batch. Those tests give the wait a clock of its own,
+which only advances when it sleeps, so that the timeout elapses at once.
 """
 
 import logging
@@ -15,6 +19,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from timelink.api import database_kleio
 from timelink.api.database import TimelinkDatabase
 
 
@@ -120,3 +125,81 @@ def test_timeout_reports_unfinished_files(db, caplog):
     messages = [r.getMessage() for r in warnings_and_errors(caplog)]
     assert any("stuck.cli did not complete" in m for m in messages)
     assert any("ghost.cli did not complete" in m for m in messages)
+
+
+class Clock:
+    """time as the wait sees it: it advances only when the wait sleeps"""
+
+    def __init__(self):
+        self.now = 1_000.0
+
+    def time(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr("timelink.api.database_kleio.time", clock)
+    return clock
+
+
+def test_translation_that_did_not_start_is_requested_again(db, caplog, clock):
+    """A file that stays "needs translation" while nothing is in progress is asked for again
+
+    Seen for a file requested right after a long batch (migration of an MHK
+    home, kleio-server 12.9.588): the request started no job, the wait ran to
+    its timeout, and the file was not imported; asking again translated it in
+    seconds.
+    """
+    db.kserver = ScriptedKleioServer({"late.cli": ["T"]}, retry_script={"late.cli": ["V"]})
+    started = clock.time()
+
+    db._wait_for_translations(["late.cli"])
+
+    assert db.kserver.translate_calls == ["late.cli"]
+    # asked again when the timeout elapses, seen translated on the next poll
+    assert clock.time() - started == pytest.approx(database_kleio.TRANSLATION_START_TIMEOUT + 1)
+    assert any("late.cli did not start" in r.getMessage() for r in warnings_and_errors(caplog))
+
+
+def test_a_translation_in_progress_is_not_requested_again(db, caplog, clock):
+    """A file that is translating is left alone, however long it takes"""
+    db.kserver = ScriptedKleioServer({"slow.cli": ["P"] * 40 + ["V"]})
+
+    db._wait_for_translations(["slow.cli"])
+
+    assert db.kserver.translate_calls == []
+    assert warnings_and_errors(caplog) == []
+
+
+def test_a_file_waiting_its_turn_is_not_requested_again(db, caplog, clock):
+    """While a file of the batch is translating, those not started yet are left alone
+
+    The server takes a batch one file at a time; their turn is coming.
+    """
+    polls = 40
+    db.kserver = ScriptedKleioServer(
+        {"long.cli": ["P"] * polls + ["V"], "queued.cli": ["T"] * polls + ["V"]},
+        retry_script={"queued.cli": ["E"]},
+    )
+
+    db._wait_for_translations(["long.cli", "queued.cli"])
+
+    assert db.kserver.translate_calls == []
+    assert warnings_and_errors(caplog) == []
+
+
+def test_a_translation_that_never_starts_is_requested_again_only_once(db, caplog, clock):
+    """The second request is the last: the wait then ends at its timeout, saying so"""
+    db.kserver = ScriptedKleioServer({"never.cli": ["T"]})
+    started = clock.time()
+
+    db._wait_for_translations(["never.cli"], max_wait=120)
+
+    assert db.kserver.translate_calls == ["never.cli"]
+    assert clock.time() - started == pytest.approx(120)
+    assert any("never.cli did not complete within 120s" in r.getMessage() for r in warnings_and_errors(caplog))

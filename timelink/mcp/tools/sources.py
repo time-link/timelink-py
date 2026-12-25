@@ -18,6 +18,7 @@ import logging
 import time
 from pathlib import Path
 
+from timelink.api.database_utils import translation_location
 from timelink.kleio import KleioFile
 from timelink.kleio.importer import import_from_xml
 from timelink.mcp.context import get_context
@@ -287,15 +288,11 @@ def import_from_sources(
     for kfile in import_needed:
         with db.session() as session:
             try:
+                spec, at_server = translation_location(kfile, kserver)
                 stats = import_from_xml(
-                    kfile.xml_url,
+                    spec,
                     session=session,
-                    options={
-                        "return_stats": True,
-                        "kleio_token": kserver.get_token(),
-                        "kleio_url": kserver.get_url(),
-                        "mode": "TL",
-                    },
+                    options={"return_stats": True, "mode": "TL", **at_server},
                 )
                 imported.append({"path": kfile.path, "stats": json_safe(stats)})
             except Exception as exc:

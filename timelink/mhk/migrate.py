@@ -7,14 +7,18 @@ Moves the three things that cannot be rebuilt from sources alone:
    subprojects are included) is re-created with the standard Timelink
    project layout (:func:`timelink.api.projects.create_project`) under
    ``<to>/projects/<name>`` and populated with its Kleio sources,
-   structures and identification exports. The database is rebuilt from
+   structures and identification files. The database is rebuilt from
    the sources with the Kleio server — nothing is copied from MySQL.
-2. **Linking information** (``rentities``/``links``): the MHK
-   authority-register exports (``identifications/
-   mhk_identification_<user>.cli``) are copied and imported after the
-   sources; projects without an export get one generated from the live
-   MHK database when it is reachable
-   (:func:`timelink.mhk.linking_export.save_linking_dictionary`).
+2. **Identifications** (the linking information): the identification
+   files of the project (the Kleio files in ``identifications/``, such as
+   ``mhk_identification_<user>.cli``) are imported after the sources. The
+   result is then compared with the original MHK database. When that holds
+   identifications the files did not bring over, the report says so and
+   offers to import them directly from the database, adding only what is
+   missing or replacing what the files brought
+   (:mod:`timelink.mhk.linking_import`). The offer is taken with
+   ``missing_identifications="add-missing"`` or ``"replace"``, or
+   interactively by the CLI.
 3. **Users**: ``<mhk-home>/users/<u>/conf`` becomes a row in the
    Timelink users database (``<to>/system/database/sqlite``) with the
    MHK password hash copied verbatim — the login path verifies the
@@ -24,14 +28,38 @@ Moves the three things that cannot be rebuilt from sources alone:
 
 Every step reports into a summary dict; ``dry_run=True`` reports the
 plan and writes nothing.
+
+The command can be run again on the same target: a project already
+migrated there is neither copied nor rebuilt again (what is there is
+kept, sources edited in the Timelink copy included), only its
+identifications are compared with the MHK database once more. That is
+how the offer is taken.
+
+In the machine project registry the migrated project has the name of the
+MHK project. Where that name was registered for the project's folder in
+the MHK home, that entry is renamed ``mhk-<name>`` and keeps its path,
+so that the two are told apart; a name registered for any other folder
+is left as it is, and reported.
 """
 
 from __future__ import annotations
 
+import re
+import shlex
 import shutil
+from itertools import islice
 from pathlib import Path
 
-from timelink.api.projects import create_project, discover_projects, register_project
+from timelink.api.database_utils import get_import_status
+from timelink.api.projects import (
+    PROJECT_MARKER,
+    create_project,
+    discover_projects,
+    read_registry,
+    register_project,
+    rename_registered_project,
+)
+from timelink.mhk.linking_import import MODES, check_identifications, has_missing, import_identifications
 from timelink.mhk.passwords import is_mhk_password_hash
 from timelink.mhk.utilities import get_connection_string, is_mhk_installed
 
@@ -89,17 +117,83 @@ def read_mhk_users(from_home: Path) -> list[dict]:
 
 
 def _identification_exports(project_path: Path) -> list[Path]:
+    """The identification files of a project: the Kleio files in its ``identifications``"""
     ident_dir = project_path / "identifications"
     if not ident_dir.is_dir():
         return []
-    return sorted(p for p in ident_dir.glob("mhk_identification_*.cli"))
+    return sorted(p for p in ident_dir.iterdir() if p.is_file() and p.suffix in SOURCE_EXTENSIONS)
+
+
+#: lines of an identification file looked into for its header
+ORIGIN_LINES = 200
+
+
+def identification_origin(path: Path) -> dict | None:
+    """The MHK database and user an identification file says it was generated from
+
+    MHK writes them in the header of the file,
+    ``identifications$.../dbase=china/user=china-coimbra/...``. Returns
+    ``{database, user}``, each None when the file does not say, or None
+    when it says neither. In an old home a file is often from a database,
+    or a user, that no longer exists: its real entities can be there under
+    the same ids, linked to other occurrences.
+    """
+    database = user = None
+    try:
+        with path.open(encoding="utf-8", errors="replace") as handle:
+            for line in islice(handle, ORIGIN_LINES):
+                stripped = line.lstrip()
+                if stripped.startswith("identifications$"):
+                    database = _header_element(stripped, "dbase")
+                    user = _header_element(stripped, "user")
+                    break
+                if stripped.startswith(("rperson$", "rentity$", "robject$", "occ$")):
+                    break
+    except OSError:
+        return None
+    return {"database": database, "user": user} if database or user else None
+
+
+def _header_element(header: str, name: str) -> str | None:
+    """The value of ``name=`` among the elements of a Kleio group line"""
+    found = re.search(rf"(?:^|/){name}=([^/\s]*)", header)
+    if found is None:
+        return None
+    return found.group(1) or None
+
+
+def describe_origin(origin: dict) -> str:
+    """``MHK database china, user china-coimbra``, with what the file says"""
+    parts = []
+    if origin.get("database"):
+        parts.append(f"MHK database {origin['database']}")
+    if origin.get("user"):
+        parts.append(f"user {origin['user']}")
+    return ", ".join(parts) or "an unknown database"
+
+
+def files_from_elsewhere(ident_from: dict | None, identities) -> list[str]:
+    """The identification files that say they come from none of these ``(user, database)`` of MHK
+
+    ``ident_from`` is ``{file: {database, user}}`` as the scan reports; what
+    a file leaves unsaid matches anything.
+    """
+    return sorted(
+        name
+        for name, origin in (ident_from or {}).items()
+        if not any(
+            origin["database"] in (None, database) and origin["user"] in (None, user) for user, database in identities
+        )
+    )
 
 
 def scan_mhk_home(from_home: str | Path) -> dict:
     """Plan the migration: projects found, users, link strategy.
 
-    Returns ``{from_home, projects: [{name, path, ident_exports,
-    nested_inside, users, dbnames}], users, mariadb_available}``.
+    Returns ``{from_home, projects: [{name, path, inside, ident_exports,
+    ident_from, users, dbnames}], users, mariadb_available}``;
+    ``ident_from`` is, per identification file, the MHK database and user
+    it says it was generated from.
     """
     from_home = Path(from_home).expanduser()
     users = read_mhk_users(from_home)
@@ -112,12 +206,14 @@ def scan_mhk_home(from_home: str | Path) -> dict:
             for u in users
             if u["sources_base_dir"] in (base_dir, name) or (u["sources_base_dir"] or "").endswith(f"/{name}")
         ]
+        exports = _identification_exports(Path(entry["path"]))
         projects.append(
             {
                 "name": name,
                 "path": entry["path"],
                 "inside": entry["inside"],
-                "ident_exports": [p.name for p in _identification_exports(Path(entry["path"]))],
+                "ident_exports": [p.name for p in exports],
+                "ident_from": {p.name: origin for p in exports if (origin := identification_origin(p))},
                 "users": [u["name"] for u in project_users],
                 "dbnames": sorted({u["dbname"] for u in project_users if u["dbname"]}),
             }
@@ -171,7 +267,10 @@ def _keep_structure(item: Path) -> bool:
 
 
 def _keep_identification(item: Path) -> bool:
-    return item.name.startswith("mhk_identification") and item.suffix in {".cli", ".json"}
+    # the .json next to an identification file is a byproduct of its
+    # translation in MHK, as old as that: the Timelink Kleio server makes
+    # its own, so only the Kleio files are taken
+    return item.suffix in SOURCE_EXTENSIONS
 
 
 def _keep_extra(item: Path) -> bool:
@@ -213,6 +312,11 @@ def migrate_project(from_project: Path, to_home: Path, *, with_extras: bool = Fa
 def generate_identification_export(dbname: str, user: str, target_dir: Path, *, admin_user: str | None = None) -> int:
     """Export one user's linking dictionary from the live MHK database
     into ``target_dir`` (``mhk_identification_<user>.cli`` + ``.json``).
+
+    The migration no longer depends on this: it imports the identification
+    files a project already has and, for what they leave behind, reads the
+    database directly (:mod:`timelink.mhk.linking_import`). This remains
+    the way to write an identification file from a database.
 
     Returns the number of real entities exported. Raises if the MHK
     database is not reachable.
@@ -259,9 +363,13 @@ def migrate_users(
     with users_db.session() as session:
         project_ids = {}
         for project in projects:
-            project_row = Project(name=project["name"])
-            users_db.add_project(project_row, session=session)
-            session.flush()
+            # a project already registered, a previous run of the migration
+            # having got this far, is not added twice
+            project_row = users_db.get_project_by_name(project["name"], session=session)
+            if project_row is None:
+                project_row = Project(name=project["name"])
+                users_db.add_project(project_row, session=session)
+                session.flush()
             project_ids[project["name"]] = project_row.id
 
         for user in users:
@@ -301,6 +409,10 @@ def migrate_users(
 # ------------------------------------------------------------------ driver
 
 
+#: where the identifications of a project are taken from
+LINKS_FROM = ("auto", "exports", "none")
+
+
 def migrate_mhk_home(
     from_home: str | Path,
     to_home: str | Path,
@@ -308,38 +420,77 @@ def migrate_mhk_home(
     projects: list[str] | None = None,
     dry_run: bool = False,
     with_extras: bool = False,
-    links_from: str = "auto",  # auto | exports | mariadb | none
+    links_from: str = "auto",
+    missing_identifications: str = "report",
     registry_path: str | Path | None = None,
+    register: bool = True,
     skip_users: bool = False,
     skip_rebuild: bool = False,
     db_type: str = "sqlite",
     kleio_server=None,
+    mhk_connection_string=None,
 ) -> dict:
     """Migrate an MHK home into a Timelink multi-project home.
 
     Args:
         from_home: the MHK home (``sources/<project>`` layout).
         to_home: the target Timelink home (``projects/<p>`` layout,
-            created with markers when absent).
+            created with markers when absent). A project already migrated
+            there is left as it is: its files are not copied over again.
         projects: migrate only these project names; None = all.
         dry_run: report the plan, write nothing.
         with_extras: also copy notebooks/inferences/extras/etc/mappings.
-        links_from: ``auto`` (existing exports, MariaDB fallback),
-          ``exports`` (existing files only), ``mariadb`` (regenerate),
-          ``none``.
+        links_from: ``auto`` (default) imports the identification files
+            a project has and then compares the result with the MHK
+            database; ``exports`` imports the files without comparing;
+            ``none`` imports no identification file.
+        missing_identifications: what to do when the MHK database holds
+            identifications the files did not bring over. ``report``
+            (default) lists them in ``identifications_offer``, with the
+            command that imports them; ``add-missing`` and ``replace``
+            import them directly from the database at once (see
+            :mod:`timelink.mhk.linking_import`).
         skip_users / skip_rebuild: skip those phases.
         db_type: engine for the rebuilt project databases.
         registry_path: machine project registry to update (default: the
-          standard ``~/.timelink/projects.json``); tests pass their own.
+            standard ``~/.timelink/projects.json``); tests pass their own.
+        register: whether to register the migrated projects in it. A
+            migrated project takes the plain name of the project. When the
+            registry has that name for a folder of this MHK home — the MHK
+            project, registered as the Timelink tools see it — that entry
+            is renamed ``mhk-<name>`` and keeps pointing at the MHK folder.
+            A name taken by any other folder is not touched: it is reported
+            in the project's ``registry`` key and the project stays out of
+            the registry, the registry being what points the other
+            commands at projects.
         kleio_server: an attached Kleio server; one is started on the
-          target home when needed and None was given.
+            target home when needed and None was given.
+        mhk_connection_string: function giving the SQLAlchemy URL of an
+            MHK database by name; None uses the installed MHK.
 
     Returns:
-        the migration report (also what ``--dry-run`` prints).
+        the migration report (also what ``--dry-run`` prints). Besides
+        ``projects``, ``users`` and ``errors`` it carries
+        ``identifications_offer``: one entry for each MHK user whose
+        identifications the files left behind, with a ``message``, and
+        ``duplicate_projects``. Each project has ``registry``,
+        ``{registered, reason}`` and, when the entry of its MHK folder was
+        renamed, ``legacy_name`` and ``legacy_path``; and ``ident_from``,
+        the MHK database and user each of its identification files says it
+        was generated from. A dry run adds, per project, ``ident_from_other``
+        (the identification files from none of the MHK users of the
+        project) and ``registry_plan`` when the registry has the project's
+        name for another folder.
     """
+    if links_from not in LINKS_FROM:
+        raise ValueError(f"links_from must be one of {LINKS_FROM}, not {links_from!r}")
+    if missing_identifications not in ("report", *MODES):
+        raise ValueError(f"missing_identifications must be 'report' or one of {MODES}, not {missing_identifications!r}")
     from_home = Path(from_home).expanduser()
     to_home = Path(to_home).expanduser()
     scan = scan_mhk_home(from_home)
+    # the MHK databases can only be read where MHK is installed
+    compare = links_from == "auto" and (mhk_connection_string is not None or scan["mariadb_available"])
 
     selected = scan["projects"]
     if projects is not None:
@@ -348,6 +499,16 @@ def migrate_mhk_home(
         if unknown:
             raise ValueError(f"projects not found in {from_home}: {sorted(unknown)}")
         selected = [p for p in selected if p["name"] in wanted]
+    # a project name found in two places, a project and a copy of it
+    # nested in another, is migrated once: from the first place found
+    unique, duplicates = [], []
+    for project in selected:
+        kept = next((p for p in unique if p["name"] == project["name"]), None)
+        if kept is None:
+            unique.append(project)
+        else:
+            duplicates.append({"name": project["name"], "path": str(project["path"]), "kept": str(kept["path"])})
+    selected = unique
 
     report = {
         "dry_run": dry_run,
@@ -356,62 +517,97 @@ def migrate_mhk_home(
         "projects": [],
         "users": None,
         "errors": [],
+        "duplicate_projects": duplicates,
+        "identifications_offer": [],
+        "mhk_database_checked": compare and not (skip_rebuild or dry_run),
+        "missing_identifications": missing_identifications,
     }
 
     if dry_run:
         for project in selected:
             strategy = _link_strategy(project, links_from, scan["mariadb_available"])
-            report["projects"].append({**project, "link_strategy": strategy})
+            entry = {**project, "link_strategy": strategy}
+            entry["ident_from_other"] = files_from_elsewhere(project["ident_from"], _project_mhk_users(project, scan))
+            if register:
+                # what the registry has under the project's name, since the
+                # migrated project will take it
+                plan = registry_outlook(
+                    project["name"], to_home / "projects" / project["name"], from_home, registry_path
+                )
+                if plan:
+                    entry["registry_plan"] = plan
+            report["projects"].append(entry)
         report["users"] = None if skip_users else scan["users"]
         return report
 
     # ---- projects: scaffold + copy ----------------------------------
     for project in selected:
-        try:
-            result = migrate_project(Path(project["path"]), to_home, with_extras=with_extras)
-            register_project(result["path"], registry_path=registry_path)
-            result["link_strategy"] = _link_strategy(project, links_from, scan["mariadb_available"])
-            report["projects"].append(result)
-        except Exception as exc:  # keep going; report everything
-            report["errors"].append(f"{project['name']}: {type(exc).__name__}: {exc}")
-            report["projects"].append({"name": project["name"], "error": str(exc)})
-
-    # ---- links: generate missing exports ----------------------------
-    if links_from in ("auto", "mariadb"):
-        for project in report["projects"]:
-            if "error" in project or project["link_strategy"] != "mariadb":
+        name = project["name"]
+        target = to_home / "projects" / name
+        if (target / PROJECT_MARKER).is_file():
+            # migrated before: what is there is kept, sources edited in
+            # the Timelink copy included
+            result = {"name": name, "path": str(target), "already_migrated": True}
+        else:
+            try:
+                result = migrate_project(Path(project["path"]), to_home, with_extras=with_extras)
+            except Exception as exc:  # keep going; report everything
+                report["errors"].append(f"{name}: {type(exc).__name__}: {exc}")
+                report["projects"].append({"name": name, "error": str(exc)})
                 continue
-            project_dir = Path(project["path"])
-            for user_name, dbname in _project_export_users(project, scan):
-                try:
-                    count = generate_identification_export(dbname, user_name, project_dir / "identifications")
-                    project.setdefault("generated_exports", []).append(
-                        {"user": user_name, "dbname": dbname, "rentities": count}
-                    )
-                except Exception as exc:
-                    report["errors"].append(f"{project['name']}: export {user_name}@{dbname}: {exc}")
+        result["registry"] = _register_migrated(result["path"], registry_path, register, from_home)
+        result["link_strategy"] = _link_strategy(project, links_from, scan["mariadb_available"])
+        result["ident_from"] = project["ident_from"]
+        report["projects"].append(result)
 
-    # ---- rebuild + identification import ----------------------------
-    if not skip_rebuild:
-        server = kleio_server
-        owned_server = None
-        try:
-            for project in report["projects"]:
-                if "error" in project:
+    # ---- rebuild, identification files, comparison ------------------
+    connect = mhk_connection_string or (lambda dbname: get_connection_string(dbname))
+    mhk_users = {project["name"]: _project_mhk_users(project, scan) for project in selected}
+    server = kleio_server
+    try:
+        for project in report["projects"]:
+            if "error" in project:
+                continue
+            name = project["name"]
+            try:
+                if skip_rebuild:
                     continue
-                try:
-                    if server is None and owned_server is None:
-                        from timelink.kleio.kleio_server import KleioServer
+                if project.get("already_migrated") and _has_database(name, to_home, db_type):
+                    # nothing is copied or rebuilt again, only the
+                    # comparison with the MHK database, so that the offer
+                    # can be taken
+                    if compare:
+                        project.update(_check_project(name, to_home, db_type, mhk_users[name], connect))
+                    continue
+                if server is None:
+                    from timelink.kleio.kleio_server import KleioServer
 
-                        owned_server = KleioServer.start(kleio_home=str(to_home), kleio_server_workers="1")
-                        server = owned_server
-                    project.update(_rebuild_project(project["name"], to_home, db_type, server))
-                except Exception as exc:
-                    report["errors"].append(f"{project['name']}: rebuild: {exc}")
-                    project["error"] = str(exc)
-        finally:
-            if owned_server is not None:
-                owned_server.stop()
+                    server = KleioServer.start(kleio_home=str(to_home), kleio_server_workers="1")
+                project.update(
+                    _rebuild_project(
+                        name,
+                        to_home,
+                        db_type,
+                        server,
+                        mhk_users[name],
+                        links_from=links_from,
+                        compare=compare,
+                        mhk_connection_string=connect,
+                    )
+                )
+            except Exception as exc:
+                report["errors"].append(f"{name}: rebuild: {type(exc).__name__}: {exc}")
+                project["error"] = str(exc)
+    finally:
+        if server is not None and server is not kleio_server:
+            server.stop()
+
+    # ---- the offer, and taking it -----------------------------------
+    report["identifications_offer"] = identification_offer(report)
+    if missing_identifications != "report":
+        import_offered_identifications(
+            report, to_home, missing_identifications, db_type=db_type, mhk_connection_string=connect
+        )
 
     # ---- users --------------------------------------------------------
     if not skip_users:
@@ -424,11 +620,15 @@ def migrate_mhk_home(
 
 
 def _link_strategy(project: dict, links_from: str, mariadb_available: bool) -> str:
-    """exports | mariadb | none for one project, given the mode."""
+    """exports | mariadb | none for one project, given the mode
+
+    What the identifications of the project can come from: ``exports``
+    when it has identification files (they are imported, then compared
+    with the database); ``mariadb`` when it has none and MHK is installed
+    (anything to migrate is in the database); else ``none``.
+    """
     if links_from == "none":
         return "none"
-    if links_from == "mariadb":
-        return "mariadb" if mariadb_available else "unavailable"
     if links_from == "exports":
         return "exports" if project["ident_exports"] else "none"
     # auto
@@ -437,30 +637,450 @@ def _link_strategy(project: dict, links_from: str, mariadb_available: bool) -> s
     return "mariadb" if mariadb_available else "none"
 
 
-def _project_export_users(project: dict, scan: dict) -> list[tuple[str, str]]:
-    """(user, dbname) pairs to export for a project needing MariaDB."""
+def link_plan(strategy: str, project: dict) -> str:
+    """What the migration does for the identifications of a project, in a sentence.
+
+    ``strategy`` is the ``link_strategy`` of a scan or of a ``--dry-run``
+    report (``exports`` | ``mariadb`` | ``none``).
+    """
+    databases = ", ".join(f"MHK database {name}" for name in project.get("dbnames", [])) or "its MHK database"
+    offered = "reported, and can be imported from the database (add-missing, replace)"
+    if strategy == "exports":
+        plan = f"Identification files of the project ({len(project['ident_exports'])}): imported after the sources"
+        if not project.get("dbnames"):
+            return f"{plan}; the project has no MHK user, so no database is compared with the result"
+        return f"{plan}; then the result is compared with {databases}, and what the files left behind is {offered}"
+    if strategy == "mariadb":
+        if not project.get("dbnames"):
+            return "No identification file in the project and no MHK user: nothing to compare with a database"
+        return (
+            "No identification file in the project: after its sources are imported, the identifications"
+            f" in {databases} are {offered}"
+        )
+    return "No identifications to migrate: the project has no identification file, and MHK is not installed here"
+
+
+def _register_migrated(path: str, registry_path, register: bool, from_home=None) -> dict:
+    """Register a migrated project, or say why it stays out of the registry
+
+    ``{registered: bool, reason: str | None}``. The registry points the
+    other commands at projects, and the MHK projects are often in it
+    already, under their MHK folders. The migrated project takes the plain
+    name of the project, and the entry of the MHK folder — a folder of the
+    home being migrated — is renamed ``mhk-<name>``: the result then has
+    ``legacy_name`` and ``legacy_path``. A name taken by any other folder
+    is not touched: the project migrates all the same and stays out of the
+    registry, with the reason. See :func:`registry_outlook`.
+    """
+    if not register:
+        return {"registered": False, "reason": "the registry was not to be touched"}
+    name = Path(path).name
+    try:
+        taken = registry_outlook(name, path, from_home, registry_path) if from_home is not None else None
+        if taken is None or taken["legacy_name"] is None:
+            register_project(path, registry_path=registry_path)
+            return {"registered": True, "reason": None}
+        legacy = rename_registered_project(name, taken["legacy_name"], registry_path)
+        try:
+            register_project(path, registry_path=registry_path)
+        except (ValueError, OSError) as exc:
+            try:
+                rename_registered_project(taken["legacy_name"], name, registry_path)  # as it was
+            except (ValueError, OSError) as undone:
+                return {
+                    "registered": False,
+                    "reason": f"{exc}; the entry of the MHK folder is left as '{taken['legacy_name']}' ({undone})",
+                }
+            return {"registered": False, "reason": str(exc)}
+        return {
+            "registered": True,
+            "reason": None,
+            "legacy_name": taken["legacy_name"],
+            "legacy_path": legacy.get("path"),
+        }
+    except (ValueError, OSError) as exc:
+        return {"registered": False, "reason": str(exc)}
+
+
+#: registry name of an MHK project folder once the project is migrated
+LEGACY_PREFIX = "mhk-"
+
+
+def registry_outlook(name: str, path: str | Path, from_home: str | Path, registry_path) -> dict | None:
+    """What the registry has under the name a migrated project will take
+
+    None when the name is free, or is that of this very folder, registered
+    by a previous run. Otherwise ``{path, legacy_name}``: ``path`` is the
+    folder registered under the name, and ``legacy_name`` is the name that
+    entry gets, ``mhk-<name>``, when the folder is in the MHK home being
+    migrated; None when it is anywhere else, for a project of another
+    folder keeps its name and the migrated one stays out of the registry.
+
+    Args:
+        name: the name of the migrated project (its folder's name).
+        path: the migrated project, in the target home.
+        from_home: the MHK home being migrated.
+        registry_path: the machine project registry.
+    """
+    entry = read_registry(registry_path).get(name)
+    if entry is None:
+        return None
+    registered = Path(entry.get("path", "")).expanduser().resolve()
+    if registered == Path(path).expanduser().resolve():
+        return None
+    home = Path(from_home).expanduser().resolve()
+    inside = registered == home or registered.is_relative_to(home)
+    return {"path": str(registered), "legacy_name": f"{LEGACY_PREFIX}{name}" if inside else None}
+
+
+def _project_mhk_users(project: dict, scan: dict) -> list[tuple[str, str]]:
+    """(user, MHK database) pairs: the identifications a project can have"""
     by_name = {u["name"]: u for u in scan["users"]}
-    pairs = []
-    for name in project.get("users", []):
-        user = by_name.get(name)
-        if user and user["dbname"]:
-            pairs.append((name, user["dbname"]))
-    return pairs
+    return [(name, by_name[name]["dbname"]) for name in project.get("users", []) if by_name.get(name, {}).get("dbname")]
 
 
-def _rebuild_project(name: str, to_home: Path, db_type: str, server) -> dict:
-    """Translate+import the project sources and identification files."""
+def _open_project_database(name: str, to_home: Path, db_type: str, kleio_server=None):
+    """The project's database in the migrated home, created when absent"""
     from timelink.api.database import TimelinkDatabase
 
     db_path = to_home / "projects" / name / "database" / "sqlite"
-    db = TimelinkDatabase(name, db_type, db_path=str(db_path), kleio_server=server)
-    db.update_from_sources(f"projects/{name}/sources")
-    db.update_from_sources(f"projects/{name}/identifications")
+    return TimelinkDatabase(name, db_type, db_path=str(db_path), kleio_server=kleio_server)
+
+
+def _has_database(name: str, to_home: Path, db_type: str) -> bool:
+    """Whether the project's database exists in the migrated home (sqlite only)"""
+    if db_type != "sqlite":
+        return True
+    return (to_home / "projects" / name / "database" / "sqlite" / f"{name}.sqlite").is_file()
+
+
+def _database_location(db) -> str:
+    """Where a database is, without credentials"""
+    return db.db_url if db.db_type == "sqlite" else f"{db.db_type} database {db.db_name}"
+
+
+def _row_counts(db) -> dict:
     counts = dict(db.table_row_count())
-    return {
-        "database": str(db_path),
-        "entities": counts.get("entities", 0),
-        "persons": counts.get("persons", 0),
-        "rentities": counts.get("rentities", 0),
-        "links": counts.get("links", 0),
+    return {table: counts.get(table, 0) for table in ("entities", "persons", "rentities", "links")}
+
+
+def _rebuild_project(
+    name: str,
+    to_home: Path,
+    db_type: str,
+    server,
+    mhk_users: list[tuple[str, str]],
+    *,
+    links_from: str = "auto",
+    compare: bool = True,
+    mhk_connection_string=None,
+) -> dict:
+    """Translate+import the sources and the identification files, then compare with MHK.
+
+    The files are matched by their full path (projects such as soure have
+    files with the same name in different folders) and those that
+    translated with errors are imported too: what is valid in them
+    enters the database, and the errors are reported.
+    """
+    db = _open_project_database(name, to_home, db_type, server)
+    try:
+        sources = f"projects/{name}/sources"
+        db.update_from_sources(sources, match_path=True, with_translation_errors=True)
+        result = {"database": _database_location(db), "sources": _files_report(db, server, sources)}
+        if links_from != "none" and (to_home / "projects" / name / "identifications").is_dir():
+            identifications = f"projects/{name}/identifications"
+            db.update_from_sources(identifications, match_path=True, with_translation_errors=True)
+            result["identification_files"] = _files_report(db, server, identifications)
+        result.update(_row_counts(db))
+        if compare:
+            result["identifications_check"] = _check_identifications(db, mhk_users, mhk_connection_string)
+        return result
+    finally:
+        db.engine.dispose()
+
+
+def _check_project(name: str, to_home: Path, db_type: str, mhk_users, mhk_connection_string) -> dict:
+    """Row counts of a migrated project and the comparison of its identifications with MHK"""
+    db = _open_project_database(name, to_home, db_type)
+    try:
+        result = _row_counts(db)
+        result["identifications_check"] = _check_identifications(db, mhk_users, mhk_connection_string)
+        return result
+    finally:
+        db.engine.dispose()
+
+
+#: how many files with problems a report lists
+MAX_LISTED_FILES = 20
+
+
+def _files_report(db, server, path: str) -> dict:
+    """How the Kleio files under ``path`` stand after an import
+
+    ``{files, needs_translation, translation_errors, not_imported,
+    import_errors, problems: [{path, status, import_status, errors,
+    import_errors, problem}]}``. ``problems`` has the files that are not
+    in the database complete, the first ``MAX_LISTED_FILES`` of them.
+    """
+    files = get_import_status(db, server.get_translations(path=path, recurse=True), match_path=True)
+    report = {
+        "files": len(files),
+        "needs_translation": 0,
+        "translation_errors": 0,
+        "not_imported": 0,
+        "import_errors": 0,
+        "problems": [],
     }
+    for kfile in sorted(files, key=lambda file: file.path):
+        status = kfile.status.value if kfile.status is not None else None
+        import_status = kfile.import_status.value if kfile.import_status is not None else None
+        problems = []
+        if status not in ("V", "W", "E"):
+            report["needs_translation"] += 1
+            problems.append("needs translation")
+        elif status == "E":
+            report["translation_errors"] += 1
+            problems.append("translated with errors")
+        if import_status in ("N", "U"):
+            report["not_imported"] += 1
+            problems.append("not imported")
+        elif import_status == "E":
+            report["import_errors"] += 1
+            problems.append("imported with errors")
+        if problems:
+            report["problems"].append(
+                {
+                    "path": kfile.path,
+                    "status": status,
+                    "import_status": import_status,
+                    "errors": kfile.errors,
+                    "import_errors": kfile.import_errors,
+                    "problem": "; ".join(problems),
+                }
+            )
+    report["files_with_problems"] = len(report["problems"])
+    del report["problems"][MAX_LISTED_FILES:]
+    return report
+
+
+def _check_identifications(db, mhk_users: list[tuple[str, str]], mhk_connection_string) -> list[dict]:
+    """Comparison of the database with each MHK user's identifications
+
+    One :func:`timelink.mhk.linking_import.check_identifications` result
+    per (user, MHK database) pair; a database that cannot be read gives
+    an entry with an ``error`` instead of failing the migration.
+    """
+    checks = []
+    for user, dbname in dict.fromkeys(mhk_users):
+        try:
+            url = mhk_connection_string(dbname)
+            checks.append(check_identifications(db, dbname, user, url))
+        except Exception as exc:
+            checks.append({"database": dbname, "user": user, "error": f"{type(exc).__name__}: {exc}"})
+    return checks
+
+
+def count_and_noun(count: int, word: str) -> str:
+    """``count`` of ``word``, pluralized: ``1 link``, ``1 real entity``, ``2 real entities``"""
+    if count == 1:
+        return f"{count} {word}"
+    plural = word[:-1] + "ies" if word.endswith("y") else word + "s"
+    return f"{count} {plural}"
+
+
+#: what each mode of :data:`timelink.mhk.linking_import.MODES` does, in a message
+_WHAT_THE_MODES_DO = {
+    "add-missing": "adds only what is missing",
+    "replace": (
+        "also replaces what the identification files brought"
+        " (links made by hand or declared in the sources are never touched)"
+    ),
+}
+
+
+def identification_offer(report: dict) -> list[dict]:
+    """The identifications that the MHK databases hold and the migration did not bring over.
+
+    One entry for each check of ``report`` that found something missing:
+    ``{project, database, user, original, present, missing,
+    links_to_occurrences_not_in_database, links_dangling_in_mhk, ident_from,
+    message, commands}`` (``original`` and ``present`` count the
+    identifications in MHK and in the Timelink database; ``ident_from`` is,
+    per identification file of the project, the MHK database and user it
+    says it was generated from). ``message`` says what is missing and how
+    to import it, and when the files come from another database or user
+    than the one compared, it says that too; ``commands`` has, for each
+    mode of :mod:`timelink.mhk.linking_import`, the ``timelink migrate
+    mhk`` command that runs it. Nothing is imported here; an entry that was
+    imported (``import_offered_identifications``) gets an ``imported`` key.
+    """
+    offer = []
+    for project in report["projects"]:
+        for check in project.get("identifications_check") or []:
+            if "error" in check or not has_missing(check):
+                continue
+            entry = {
+                "project": project["name"],
+                "database": check["database"],
+                "user": check["user"],
+                "original": check["original"],
+                "present": check["imported"],
+                "missing": check["missing"],
+                "links_to_occurrences_not_in_database": check["links_to_occurrences_not_in_database"],
+                "links_dangling_in_mhk": check["links_dangling_in_mhk"],
+                "ident_from": project.get("ident_from") or {},
+            }
+            entry["commands"] = {mode: _import_command(report, project["name"], mode) for mode in MODES}
+            entry["message"] = _offer_message(entry)
+            offer.append(entry)
+    return offer
+
+
+def _why_not_brought_over(ident_from: dict, user: str, database: str) -> str:
+    """Why the identification files left identifications behind, in a sentence
+
+    A file generated from another MHK database, or user, than the one
+    compared cannot be expected to hold its identifications: say where it
+    comes from, in so many words.
+    """
+    others = files_from_elsewhere(ident_from, [(user, database)])
+    if not others:
+        return " (the identification files did not bring them over)"
+    if len(others) == 1:
+        (name,) = others
+        return (
+            f". The identification file {name} was generated from {describe_origin(ident_from[name])},"
+            " not from this database and user: what it holds and what this database holds can differ"
+        )
+    listed = "; ".join(f"{name} from {describe_origin(ident_from[name])}" for name in others)
+    return (
+        f". The identification files were generated from another database or user than these ({listed}):"
+        " what they hold and what this database holds can differ"
+    )
+
+
+def _offer_message(entry: dict) -> str:
+    """What is missing, and the two ways to import it, one text for a person or an agent to read"""
+    missing = entry["missing"]
+    things = " and ".join(
+        count_and_noun(missing[key], noun)
+        for key, noun in (("real_entities", "real entity"), ("links", "link"))
+        if missing[key]
+    )
+    original, present = entry["original"], entry["present"]
+    text = (
+        f"{entry['project']}: {things} of user {entry['user']} in the MHK database {entry['database']} "
+        "are not in the Timelink database"
+        f"{_why_not_brought_over(entry['ident_from'], entry['user'], entry['database'])}. "
+        f"The Timelink database has {present['real_entities']} of its {original['real_entities']} real entities "
+        f"and {present['links']} of its {original['links']} links."
+    )
+    elsewhere = entry["links_to_occurrences_not_in_database"]
+    if elsewhere:
+        dangling = entry["links_dangling_in_mhk"]
+        text += (
+            f" Besides, {count_and_noun(elsewhere, 'link')} there {'points' if elsewhere == 1 else 'point'}"
+            " to occurrences that are not in the Timelink database and cannot be imported"
+            f" ({dangling} of them {'is' if dangling == 1 else 'are'} not even in the entities of MHK)."
+        )
+    lines = [text, "  They can be imported directly from the MHK database:"]
+    widest = max(len(mode) for mode in MODES)
+    for mode in MODES:
+        pad = " " * (widest - len(mode) + 2)
+        lines.append(f"    {mode}{pad}{_WHAT_THE_MODES_DO[mode]}")
+        lines.append(f"    {' ' * widest}  {entry['commands'][mode]}")
+    return "\n".join(lines)
+
+
+def _import_command(report: dict, project: str, mode: str) -> str:
+    """The command that imports the identifications of ``project`` in ``mode``"""
+    return shlex.join(
+        [
+            "timelink",
+            "migrate",
+            "mhk",
+            "--from",
+            report["from_home"],
+            "--to",
+            report["to_home"],
+            "--projects",
+            project,
+            "--missing-identifications",
+            mode,
+        ]
+    )
+
+
+def import_offered_identifications(
+    report: dict,
+    to_home: str | Path,
+    mode: str,
+    *,
+    db_type: str = "sqlite",
+    mhk_connection_string=None,
+) -> list[dict]:
+    """Take the offer of a migration report: import from the MHK databases what it lists.
+
+    Runs :func:`timelink.mhk.linking_import.import_identifications` on the
+    database of each project with an entry in
+    ``report["identifications_offer"]``. The entry gets an ``imported``
+    key with the result, or with its ``error`` (also added to the report's
+    ``errors``); the row counts and the comparison of the project are
+    refreshed.
+
+    Args:
+        report: the result of :func:`migrate_mhk_home`.
+        to_home: the same target home.
+        mode: ``add-missing`` or ``replace``.
+        db_type: the engine the project databases were rebuilt with.
+        mhk_connection_string: as in :func:`migrate_mhk_home`.
+
+    Returns:
+        the import results, one per offer entry.
+    """
+    if mode not in MODES:
+        raise ValueError(f"mode must be one of {MODES}, not {mode!r}")
+    connect = mhk_connection_string or (lambda dbname: get_connection_string(dbname))
+    by_project: dict[str, list[dict]] = {}
+    for entry in report["identifications_offer"]:
+        by_project.setdefault(entry["project"], []).append(entry)
+    results = []
+    for name, entries in by_project.items():
+        db = _open_project_database(name, Path(to_home), db_type)
+        try:
+            for entry in entries:
+                try:
+                    result = import_identifications(
+                        db,
+                        entry["database"],
+                        entry["user"],
+                        mode=mode,
+                        connection_string=connect(entry["database"]),
+                    )
+                except Exception as exc:
+                    result = {
+                        "database": entry["database"],
+                        "user": entry["user"],
+                        "mode": mode,
+                        "error": f"{type(exc).__name__}: {exc}",
+                    }
+                    report["errors"].append(
+                        f"{name}: import identifications of {entry['user']} from {entry['database']}: {result['error']}"
+                    )
+                entry["imported"] = result
+                results.append(result)
+            project = next(p for p in report["projects"] if p["name"] == name)
+            project.update(_row_counts(db))
+            # the comparison of the project now tells how things stand
+            checks = project.get("identifications_check")
+            if checks is not None:
+                for entry in entries:
+                    after = entry["imported"].get("after")
+                    if after is None:
+                        continue
+                    for position, check in enumerate(checks):
+                        if (check.get("database"), check.get("user")) == (after["database"], after["user"]):
+                            checks[position] = after
+        finally:
+            db.engine.dispose()
+    return results

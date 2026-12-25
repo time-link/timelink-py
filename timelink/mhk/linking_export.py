@@ -11,11 +11,17 @@ authority-register pair Timelink imports:
   one ``rperson$``/``robject$`` group per real entity and one ``occ$``
   group per link (numbered ``id=<rid>-occ<N>``);
 * ``mhk_identification_<user>.json`` — the same content in the JSON
-  format MHK's loader understands (also used by migration verification).
+  format MHK's loader understands.
 
 Importing the ``.cli`` after the project sources recreates the real
 entities and links in a Timelink database (``attach_to_rentity`` meta
-relations; status ``N`` is preserved as ``LinkStatus.MHK``).
+relations; a status ``N`` is stored as such, the legacy ``LinkStatus.N``).
+
+This is the way to write an identification file from a database. The
+migration from MHK (:mod:`timelink.mhk.migrate`) does not call it: it
+imports the identification files the project already has and, for what
+they leave behind, reads the database directly
+(:mod:`timelink.mhk.linking_import`).
 """
 
 from __future__ import annotations
@@ -31,6 +37,22 @@ from timelink.kleio.utilities import kleio_escape
 
 # One positional after the id per class: sex for rperson, the_type for robject
 _SECOND_POSITIONAL = {"rperson": "sex", "robject": "the_type"}
+
+
+def _kleio_note(obs) -> str | None:
+    """A note of MHK as the value of an ``obs=`` element, None when empty.
+
+    Many notes are already Kleio long strings (``\"\"\"...\"\"\"``, as the
+    sources have them): those go in as they are. The others become long
+    strings; any ``\"\"\"`` inside them would close the string early, so
+    it is reduced to a quote.
+    """
+    note = str(obs or "").strip()
+    if not note:
+        return None
+    if note.startswith('"""') and note.endswith('"""') and len(note) >= 6:
+        return note
+    return '"""\n' + note.replace('"""', '"') + '\n         """'
 
 
 def save_linking_dictionary(
@@ -99,7 +121,9 @@ def save_linking_dictionary(
         }
         real_entities = []
 
-        where = "" if admin_export else 'WHERE r."user" = :for_user'
+        # r.user, unquoted: "user" is a string literal, and so an unknown
+        # column, when the database is MariaDB
+        where = "" if admin_export else "WHERE r.user = :for_user"
         query_str = f"SELECT r.id FROM rentities r {where} ORDER BY r.description, r.id"
         json_dictionary["query"] = query_str
         params = {} if admin_export else {"for_user": for_user}
@@ -107,16 +131,14 @@ def save_linking_dictionary(
         for (re_id,) in session.execute(text(query_str), params):
             re_details = (
                 session.execute(
-                    text(
-                        """
-                    SELECT r.id, r.the_class, r.description, r.status, r."user", r.obs,
+                    text("""
+                    SELECT r.id, r.the_class, r.description, r.status, r.user, r.obs,
                            rp.sex AS rperson_sex, ro.the_type AS robject_type
                     FROM rentities r
                     LEFT JOIN rpersons rp ON r.id = rp.id
-                    LEFT JOIN robjects ro ON r.id = r.id
+                    LEFT JOIN robjects ro ON r.id = ro.id
                     WHERE r.id = :re_id
-                    """
-                    ),
+                    """),
                     {"re_id": re_id},
                 )
                 .mappings()
@@ -139,21 +161,18 @@ def save_linking_dictionary(
             if status and str(status).strip():
                 cli_file.write(f"/status={kleio_escape(str(status))}")
             cli_file.write("\n")
-            obs = re_details["obs"]
-            if obs and str(obs).strip():
-                cli_file.write(f'         obs="""\n{obs}\n         """\n')
-            json_real_entity["obs"] = obs
+            note = _kleio_note(re_details["obs"])
+            if note:
+                cli_file.write(f"         obs={note}\n")
 
             links_result = session.execute(
-                text(
-                    """
+                text("""
                     SELECT l.rid, l.instance, l.rule, e.class
                     FROM links l
                     LEFT OUTER JOIN entities e ON l.instance = e.id
                     WHERE l.rid = :re_id
                     ORDER BY l.instance
-                    """
-                ),
+                    """),
                 {"re_id": re_id},
             ).mappings()
             occ_number = 0

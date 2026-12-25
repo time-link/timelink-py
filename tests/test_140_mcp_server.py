@@ -136,6 +136,8 @@ def test_scan_mhk_home(tmp_path):
     # no ident exports and (in tests) no MariaDB: strategy degrades to none
     assert projects["legacy"]["ident_exports"] == []
     assert projects["legacy"]["link_strategy"] in ("mariadb", "none")
+    # the plan says in so many words how the identifications are taken
+    assert projects["legacy"]["link_plan"].startswith(("No identification file", "No identifications to migrate"))
     assert projects["legacy"]["users"] == ["legacy"]
     users = {u["name"]: u for u in result["users"]}
     assert users["legacy"]["password_set"] is True
@@ -143,6 +145,41 @@ def test_scan_mhk_home(tmp_path):
     # the security property: no password material crosses the tool boundary
     assert "sha1:" not in json.dumps(result)
     assert "password_hash" not in json.dumps(result)
+
+
+def test_scan_mhk_home_says_where_the_identification_files_come_from(tmp_path):
+    """A file generated from another MHK database or user than the project's is pointed out."""
+    home = tmp_path / "mhk-home"
+    for sub in ("sources/legacy/sources", "sources/legacy/identifications", "users/legacy/conf"):
+        (home / sub).mkdir(parents=True)
+    (home / "sources" / "legacy" / "identifications" / "mhk_identification_legacy.cli").write_text(
+        "kleio$gacto2.str\n\n   identifications$real-entities/Real entities/dbase=old_db/user=legacy/mode=backup\n",
+        encoding="utf-8",
+    )
+    (home / "users" / "legacy" / "conf" / "mhk_user.properties").write_text(
+        "mhk.user.level=3\nmhk.dbname=legacy_db\nmhk.sources.base.dir=sources/legacy\n", encoding="utf-8"
+    )
+
+    project = {p["name"]: p for p in scan_mhk_home(str(home))["projects"]}["legacy"]
+
+    assert project["ident_from"] == {"mhk_identification_legacy.cli": {"database": "old_db", "user": "legacy"}}
+    assert project["ident_from_other"] == ["mhk_identification_legacy.cli"]
+
+
+def test_scan_mhk_home_says_what_happens_to_the_registered_names(tmp_path):
+    """The registry often has an MHK project under its MHK folder: the plan says the entry is renamed."""
+    from timelink.api.projects import register_project
+
+    home = tmp_path / "mhk-home"
+    (home / "sources" / "legacy" / "sources").mkdir(parents=True)
+    register_project(home / "sources" / "legacy")  # the registry of the suite, in the test directory
+
+    project = {p["name"]: p for p in scan_mhk_home(str(home))["projects"]}["legacy"]
+
+    assert project["registry_plan"] == {
+        "path": str((home / "sources" / "legacy").resolve()),
+        "legacy_name": "mhk-legacy",
+    }
 
 
 def test_scan_mhk_home_requires_a_home():
