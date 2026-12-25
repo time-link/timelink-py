@@ -1,3 +1,4 @@
+import os
 from contextlib import contextmanager
 from unittest.mock import MagicMock
 
@@ -5,6 +6,11 @@ import pytest
 
 import tests as test_settings
 from timelink.kleio.kleio_server import KleioServer
+
+# A command of the CLI run at a terminal ends by looking for a newer
+# version on PyPI (timelink.self_update). Never from the test suite: the
+# process ends at a terminal of the developer, and with the real home.
+os.environ.setdefault("TIMELINK_NO_VERSION_CHECK", "1")
 
 
 def _disable_nicegui_module_purge() -> None:

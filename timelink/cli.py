@@ -8,6 +8,7 @@ Run with  python -m timelink.cli
 
 import os
 import platform
+import shlex
 import socket
 import subprocess
 import sys
@@ -105,6 +106,93 @@ def project_list_cmd():
         return
     for entry in projects:
         typer.echo(f" {entry['name']:<32} {entry['path']}")
+
+
+# ================================================
+# Version and update commands
+# ================================================
+
+
+@app.command("version")
+def version_cmd(
+    check: bool = typer.Option(False, "--check", help="Also ask PyPI for the latest release"),  # noqa: B008
+):
+    """Show the version of timelink, where it was installed from, and the Kleio server it uses"""
+    from timelink import self_update
+    from timelink.kleio.kleio_server import get_default_kleio_version
+
+    self_update.suppress_notice()
+    typer.echo(f"timelink {version}  (Python {platform.python_version()})")
+    typer.echo(f"installed from: {self_update.describe_origin(self_update.install_origin())}")
+    kleio = get_default_kleio_version()
+    typer.echo(f"Kleio server: {kleio} (image timelinkserver/kleio-server:{kleio}; KLEIO_VERSION overrides it)")
+    if check:
+        typer.echo(self_update.latest_line(self_update.check_for_update(force=True)))
+
+
+@app.command("update")
+def update_cmd(
+    check: bool = typer.Option(
+        False, "--check", help="Say whether a new version is available; change nothing"
+    ),  # noqa: B008
+    dry_run: bool = typer.Option(False, "--dry-run", help="Show the command to run; change nothing"),  # noqa: B008
+    extras: Optional[str] = typer.Option(  # noqa: B008
+        None, "--extras", help="Extras to install with timelink, comma-separated (default: those installed)"
+    ),
+):
+    """Upgrade timelink to the latest release on PyPI"""
+    from timelink import self_update
+
+    self_update.suppress_notice()
+    if check:
+        typer.echo(self_update.latest_line(self_update.check_for_update(force=True)))
+        return
+    wanted = [name.strip() for name in extras.split(",") if name.strip()] if extras else None
+    try:
+        result = self_update.update(extras=wanted, dry_run=dry_run)
+    except ValueError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1)
+    typer.echo("Running: " + shlex.join(result["command"]))
+    if dry_run:
+        return
+    if result["detached"]:
+        typer.echo("pip is upgrading timelink in a process of its own; `timelink version` tells in a moment.")
+        return
+    if result["returncode"] != 0:
+        typer.echo(result["output"], err=True)
+        typer.echo(f"Error: pip could not upgrade timelink (exit code {result['returncode']}).", err=True)
+        raise typer.Exit(code=1)
+    if result["after"] is None:
+        typer.echo(result["output"])
+        typer.echo("The version could not be read after the upgrade; `timelink version` tells.")
+        return
+    if self_update.upgraded(result):
+        typer.echo(f"timelink updated: {result['before'] or 'an unknown version'} -> {result['after']}")
+        typer.echo(_after_update_lines(result["kleio"]))
+    else:
+        typer.echo(f"timelink is still {result['after']}: PyPI has nothing newer.")
+
+
+def _after_update_lines(kleio: Optional[str]) -> str:
+    """What else an upgrade can call for, which pip knows nothing of
+
+    ``kleio`` is the Kleio server the new code asks for, as that code
+    says it: the one running is the old one, which cannot know.
+    """
+    lines = []
+    if kleio:
+        lines.append(
+            f"Kleio server for this version: timelinkserver/kleio-server:{kleio}"
+            " (pulled when needed; a server already running keeps its image)."
+        )
+    lines.extend(
+        [
+            "If the web application is running, start it again: `timelink start web`.",
+            "If this release changed the database schema, bring each database to it: `timelink db upgrade <url>`.",
+        ]
+    )
+    return "\n".join(lines)
 
 
 # ================================================
@@ -867,7 +955,9 @@ def main():
     """
     This is the timelink/MHK manager on the command line
     """
+    from timelink.self_update import register_notice
 
+    register_notice()
     typer.echo(f"This is the timelink/MHK manager {version}")
 
 
