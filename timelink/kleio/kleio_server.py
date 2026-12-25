@@ -1257,7 +1257,8 @@ def _port_is_free(port: int) -> bool:
     takes the port all the same. Twelve servers started in a minute exhausted
     the range that way. So when the plain bind fails, the port is still free
     if a bind with SO_REUSEADDR succeeds and nothing accepts a connection
-    on it.
+    on it. On Linux that bind goes over a connection in TIME_WAIT only when
+    the socket that left it had the flag too, as the proxy of Docker has.
     """
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         try:

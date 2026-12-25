@@ -30,8 +30,14 @@ def _plain_bind_works(port: int) -> bool:
 
 
 def _server_that_stopped_closing_its_connection(port: int) -> None:
-    """A server on ``port`` with one connection, which it closes itself before it stops"""
+    """A server on ``port`` with one connection, which it closes itself before it stops
+
+    As the proxy of Docker listens: with SO_REUSEADDR. On Linux a bind with
+    SO_REUSEADDR goes over such a connection in TIME_WAIT only when the socket
+    that left it had the flag too.
+    """
     listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     listener.bind(("127.0.0.1", port))
     listener.listen(1)
     try:
@@ -39,6 +45,7 @@ def _server_that_stopped_closing_its_connection(port: int) -> None:
             client.connect(("127.0.0.1", port))
             server_side, _ = listener.accept()
             server_side.close()  # the server closes first: its end goes to TIME_WAIT
+            assert client.recv(1) == b"", "the client is told that the server closed"
     finally:
         listener.close()
 
