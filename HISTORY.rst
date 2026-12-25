@@ -2,6 +2,41 @@
 History
 =======
 
+1.5.1 (2026-12-26)
+------------------
+
+**Bug fixes:**
+
+* ``timelink migrate mhk`` waits for the translations of a project
+  however long they take. The wait used to end after ten minutes: a
+  project of 178 files was left with 137 of them out of the database.
+  The wait also asked for the whole batch a second time when the server
+  had not picked up the first file within fifteen seconds, so that
+  everything was translated twice; a translation that never started is
+  asked for again only when the server has been quiet for a minute.
+* Running the command again finishes what an earlier run left out: the
+  sources never imported, and the identification files imported before
+  all the sources were in. A source changed in the Timelink copy since
+  is left alone.
+* The notebooks and the inferences of each MHK project are copied. They
+  were left out unless ``--with-extras`` was given, which now adds only
+  the extras (``extras``, ``etc``, ``mappings``). A project migrated
+  before gets them on the next run: the files it has not yet are
+  brought over, none there is overwritten.
+* The report says when the Kleio server gave up on a file, with its
+  first error (the server stops after some ten errors, and the rest of
+  the file is lost), and when the import of a file raised, with the
+  exception. Before, the first was "translated with errors" and the
+  second "not imported".
+* Identification files that failed on a real person declared in a file
+  imported after them are imported again once all are in.
+
+**Other changes:**
+
+* ``update_from_sources`` takes ``max_wait`` (None: no limit of time)
+  and ``skip_updated``, and returns the files it imported and those
+  whose import raised.
+
 1.5.0 (2026-12-25)
 -------------------
 
