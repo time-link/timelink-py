@@ -6,6 +6,7 @@ to the network or installs anything.
 """
 
 import json
+import os
 import platform
 import shlex
 import subprocess
@@ -385,13 +386,38 @@ def test_update_runs_pip_and_hears_the_new_code(monkeypatch, from_pypi):
     assert self_update.upgraded(same) is False, "pip found nothing newer"
 
 
-def test_the_new_code_is_heard_with_the_real_python(monkeypatch):
-    """Once without a replacement: the Python of this install, from a neutral folder"""
-    from timelink.kleio.kleio_server import DEFAULT_KLEIO_VERSION
+def test_the_probe_hears_the_new_code(tmp_path):
+    """With the real Python, once: the new release is stood in for by a small package of its own
 
-    monkeypatch.delenv("KLEIO_VERSION", raising=False)
+    timelink need not be installed in the environment (it is not where
+    the suite runs on its own), so the package is put on the path of the
+    new process.
+    """
+    release = tmp_path / "site" / "timelink"
+    (release / "kleio").mkdir(parents=True)
+    (release / "__init__.py").write_text("__version__ = '9.9.9'\n", encoding="utf-8")
+    (release / "kleio" / "__init__.py").write_text("", encoding="utf-8")
+    server = release / "kleio" / "kleio_server.py"
+    server.write_text("def get_default_kleio_version():\n    return '99.9.9'\n", encoding="utf-8")
 
-    assert self_update.fresh_install() == {"version": INSTALLED, "kleio": DEFAULT_KLEIO_VERSION}
+    def hear():
+        run = subprocess.run(
+            [sys.executable, "-c", self_update.PROBE],
+            cwd=tmp_path,
+            env={**os.environ, "PYTHONPATH": str(tmp_path / "site")},
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+        assert run.returncode == 0, run.stderr
+        return json.loads(run.stdout)
+
+    assert hear() == {"version": "9.9.9", "kleio": "99.9.9"}
+
+    server.unlink()
+
+    assert hear() == {"version": "9.9.9", "kleio": None}, "a release that does not say which Kleio server"
 
 
 def test_when_the_new_code_does_not_answer(monkeypatch, from_pypi):
