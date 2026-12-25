@@ -335,8 +335,10 @@ def _files_line(label: str, files: dict) -> str:
         return f"{line}, all imported"
     return (
         f"{line}, {count - files['files_with_problems']} imported complete;"
-        f" {files['needs_translation']} to translate, {files['translation_errors']} translated with errors,"
-        f" {files['not_imported']} not imported, {files['import_errors']} imported with errors"
+        f" {files['needs_translation']} to translate, {files['translation_errors']} translated with errors"
+        + (f" ({files['aborted']} given up by the Kleio server)" if files.get("aborted") else "")
+        + f", {files['not_imported']} not imported, {files['import_errors']} imported with errors"
+        + (f", {files['import_failed']} of those crashed on import" if files.get("import_failed") else "")
     )
 
 
@@ -350,6 +352,20 @@ def _problem_lines(files: dict) -> list[str]:
         if problem["import_errors"]:
             detail.append(f"{problem['import_errors']} import errors")
         lines.append(f"      {problem['path']}: {', '.join(detail)}")
+        if problem.get("import_error"):
+            lines.append(f"        its import raised: {problem['import_error']}")
+        if problem.get("aborted"):
+            lines.append(
+                "        the Kleio server gave up on it: all after the first error below was not translated."
+                " Look there."
+            )
+            if problem["first_error"]:
+                lines.append(f"        {problem['first_error']}")
+    if files.get("imported_again"):
+        lines.append(
+            "      imported again, their real persons perhaps in a file that came later:"
+            f" {len(files['imported_again'])}"
+        )
     if files["files_with_problems"] > len(files["problems"]):
         more = files["files_with_problems"] - len(files["problems"])
         lines.append(f"      ... and {more} more")
@@ -383,6 +399,11 @@ def _planned_project_lines(project: dict) -> str:
     from timelink.mhk.migrate import describe_origin, link_plan
 
     line = f"  {project['name']}  links: {project['link_strategy']}  ident exports: {len(project['ident_exports'])}"
+    if project.get("work_files"):
+        work = project["work_files"]
+        line += "  notebooks: {} file{}, inferences: {}".format(
+            work.get("notebooks", 0), "" if work.get("notebooks", 0) == 1 else "s", work.get("inferences", 0)
+        )
     if project["users"]:
         line += f"  users: {','.join(project['users'])}"
     lines = [line + f"\n    {link_plan(project['link_strategy'], project)}"]
@@ -415,13 +436,36 @@ def _migrated_project_lines(project: dict) -> str:
     lines = [f"  {project['name']}"]
     if project.get("already_migrated"):
         lines[0] += "  already migrated, kept"
+    if project.get("continued"):
+        left = project["continued"]
+        parts = [f"{left['sources']} source{'s' if left['sources'] != 1 else ''}"]
+        if left.get("identification_files") is not None:
+            files = left["identification_files"]
+            parts.append(f"{files} identification file{'s' if files != 1 else ''}")
+        lines[0] += "  continued: " + ", ".join(parts) + " imported that an earlier run left out"
     copied = project.get("files_copied") or {}
     if copied:
         lines[0] += (
             f"  sources: {copied.get('sources', 0)}"
             f"  structures: {copied.get('structures', 0)}"
             f"  idents: {copied.get('identifications', 0)}"
+            f"  notebooks: {copied.get('notebooks', 0)}"
+            f"  inferences: {copied.get('inferences', 0)}"
         )
+        if copied.get("extras"):
+            lines[0] += f"  extras: {copied['extras']}"
+    brought = project.get("brought_over")
+    if brought and any(brought.get(key) for key in ("notebooks", "inferences", "extras", "kept")):
+        line = "    brought over: notebooks {} file{}, inferences {}".format(
+            brought.get("notebooks", 0),
+            "" if brought.get("notebooks", 0) == 1 else "s",
+            brought.get("inferences", 0),
+        )
+        if brought.get("extras"):
+            line += f", extras {brought['extras']}"
+        if brought.get("kept"):
+            line += f"; {brought['kept']} already there, kept"
+        lines.append(line)
     for key, label in (("sources", "sources"), ("identification_files", "identification files")):
         if key in project:
             lines.append("    " + _files_line(label, project[key]))
@@ -487,7 +531,9 @@ def migrate_mhk(
     ),
     dry_run: bool = typer.Option(False, "--dry-run", help="Show the migration plan and change nothing"),  # noqa: B008
     with_extras: bool = typer.Option(  # noqa: B008
-        False, "--with-extras", help="Also copy notebooks/inferences/extras/etc/mappings"
+        False,
+        "--with-extras",
+        help="Also copy the extras of each project (extras, etc, mappings); its notebooks and inferences always are",
     ),
     links_from: str = typer.Option(  # noqa: B008
         "auto",
@@ -526,8 +572,9 @@ def migrate_mhk(
     """Migrate an MHK home to a Timelink multi-project home.
 
     For each project under <from>/sources: scaffold it under <to>/projects
-    with the standard layout, copy Kleio sources, structures and the
-    identification files, rebuild the database from the sources
+    with the standard layout, copy Kleio sources, structures, the
+    identification files, notebooks and inferences, rebuild the database
+    from the sources
     (Kleio server, Docker) and import the identification files, which
     restores the linking information (real entities and links). The
     result is then compared with the original MHK database: identifications
@@ -538,7 +585,10 @@ def migrate_mhk(
     MHK passwords keep working and are rehashed on first login.
 
     A project already migrated to <to> is kept as it is, so the command
-    can be run again. The migrated projects are registered in the machine
+    can be run again: what an earlier run left out is imported, the
+    notebooks and inferences it has not yet are brought over, then the
+    identifications are compared with the MHK database once more.
+    The migrated projects are registered in the machine
     project registry under the names of the MHK projects, unless
     --registry none. Where a name is registered for the project's folder
     in the MHK home, that entry is renamed mhk-<name> and keeps pointing

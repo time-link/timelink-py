@@ -566,12 +566,17 @@ timelink migrate mhk --from ~/mhk-home --to ~/timelink-home
 ```
 
 For each project the migration creates `~/timelink-home/projects/<PROJECT>`,
-copies the Kleio sources, the structures and the identification files,
-starts a Timelink Kleio server on the new home (the first run downloads its
-image), translates and imports the sources, then imports the identification
-files. It then compares the result with the MHK database. Finally it moves
-the users. It can be run for some projects only (`--projects a,b`) and run
-again: a project already migrated is kept as it is.
+copies the Kleio sources, the structures, the identification files, the
+notebooks and the inferences (`--with-extras` adds `extras/`, `etc/`,
+`mappings/`), starts a Timelink Kleio server on the new home (the first run
+downloads its image), translates and imports the sources, then imports the
+identification files. It then compares the result with the MHK database.
+Finally it moves the users. It can be run for some projects only (`--projects
+a,b`) and run again: a project already migrated is kept as it is, the
+notebooks and inferences it has not yet are brought over (none there is
+overwritten), and only what an earlier run left out is imported. The command
+waits for the translations however long they take; a file the Kleio server
+gave up on, or whose import raised, is reported with its first error.
 
 The migrated projects are registered in the machine registry
 `~/.timelink/projects.json` under the names of the MHK projects. Where a
@@ -592,7 +597,7 @@ says so. The dry run lists what the registry has under each name.
 | `--missing-identifications add-missing` \| `replace` | import straight away what the files left behind (§9.5) |
 | `--links-from exports` | import the identification files without comparing with the database |
 | `--links-from none` | import no identification file |
-| `--with-extras` | also copy `notebooks/`, `inferences/`, `extras/`, `etc/`, `mappings/` |
+| `--with-extras` | also copy the extras of each project: `extras/`, `etc/`, `mappings/` (`notebooks/` and `inferences/` are always copied) |
 | `--skip-users`, `--skip-rebuild` | skip the users; copy without translating and importing |
 | `--db-type postgres` | PostgreSQL instead of SQLite for the new databases |
 

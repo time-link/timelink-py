@@ -19,6 +19,7 @@ from timelink.api.projects import (
     get_timelink_projects,
     home_is_project,
     is_project,
+    is_scaffold_readme,
     known_projects,
     project_for,
     upgrade_project,
@@ -165,6 +166,21 @@ def test_create_project_scaffolds_discoverable_project(tmp_path):
     assert projects["demo"]["has_structures"] is True
     assert projects["demo"]["has_sources"] is True
     assert home_is_project(home) is False  # the home is a container, not a project
+
+
+def test_the_readme_the_scaffold_wrote_is_told_from_any_other(tmp_path):
+    """By its text: a migration into an existing project may replace it, nothing else"""
+    created = create_project("demo", tmp_path)["path"]
+    for sub, _, _ in CREATED_SUBDIRS:
+        assert is_scaffold_readme(Path(created) / sub / "README.md") is True
+
+    readme = Path(created) / "notebooks" / "README.md"
+    readme.write_text(readme.read_text(encoding="utf-8") + "Written here since.\n", encoding="utf-8")
+    assert is_scaffold_readme(readme) is False, "changed since the scaffold wrote it"
+    assert is_scaffold_readme(Path(created) / "notebooks" / "other.md") is False
+    assert is_scaffold_readme(Path(created) / "extras" / "README.md") is False, "not a scaffolded folder"
+    readme.unlink()
+    assert is_scaffold_readme(readme) is False
 
 
 def test_create_project_is_a_kleio_home(tmp_path):

@@ -10,6 +10,7 @@ written by hand, as if its sources had been imported.
 
 """
 
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,7 @@ from typer.testing import CliRunner
 
 from tests.kleio_import_helpers import import_xml, links, source_xml
 from timelink.api.database import TimelinkDatabase
+from timelink.api.models import KleioImportedFile
 from timelink.api.models.rentity import Link, LinkStatus, REntity
 from timelink.api.projects import read_registry, register_project
 from timelink import cli as cli_module
@@ -304,7 +306,6 @@ def run_again(migrated, **kwargs):
 def test_a_second_run_compares_with_mhk_and_offers_what_is_missing(migrated):
     """A project already migrated is kept as it is; its identifications are compared with MHK"""
     home, to_home, _ = migrated
-    sources = to_home / "projects" / "demo" / "sources"
 
     report = run_again(migrated)
 
@@ -313,8 +314,10 @@ def test_a_second_run_compares_with_mhk_and_offers_what_is_missing(migrated):
     project = report["projects"][0]
     assert project["already_migrated"] is True
     assert "files_copied" not in project, "nothing was copied again"
-    assert "sources" not in project, "nothing was rebuilt again"
-    assert [p.name for p in sources.iterdir() if p.suffix != ".md"] == ["persons.cli"], "no translation was asked for"
+    # what was never imported is, first: here all of it, the database of the
+    # fixture having been built out of band, without the sources
+    assert project["continued"] == {"sources": 1, "identification_files": 1}
+    assert project["sources"]["files"] == 1 and project["identification_files"]["files"] == 1
     check = project["identifications_check"][0]
     assert check["missing"] == {"real_entities": 2, "links": 3}
     assert (project["rentities"], project["links"]) == (0, 0)
@@ -345,6 +348,40 @@ def test_a_second_run_compares_with_mhk_and_offers_what_is_missing(migrated):
         for mode in ("add-missing", "replace")
     }
     assert all(command in message for command in entry["commands"].values())
+
+
+def test_a_second_run_imports_what_the_first_left_out_and_nothing_else(migrated):
+    """What was never imported is; a source changed in the Timelink copy since is left alone
+
+    A source changed since the import is one whose translation is later than
+    it. The file is not edited here: on Linux the Kleio server rewrites a
+    translated file as the user of its container, and it cannot be written.
+    """
+    home, to_home, _ = migrated
+
+    first = run_again(migrated)
+
+    assert first["projects"][0]["continued"] == {"sources": 1, "identification_files": 1}
+    assert first["projects"][0]["sources"]["not_imported"] == 0
+
+    # the server gives the time of a translation to the minute: for it to be
+    # later than the import of the first run, that import is made an hour older
+    source = to_home / "projects" / "demo" / "sources" / "persons.cli"
+    database = TimelinkDatabase("demo", "sqlite", db_path=str(source.parent.parent / "database" / "sqlite"))
+    with database.session() as session:
+        (row,) = (
+            session.query(KleioImportedFile).filter(KleioImportedFile.path == "projects/demo/sources/persons.cli").all()
+        )
+        row.imported -= timedelta(hours=1)
+        session.commit()
+    database.engine.dispose()
+
+    second = run_again(migrated)
+
+    project = second["projects"][0]
+    assert second["errors"] == []
+    assert project["continued"] == {"sources": 0, "identification_files": 0}
+    assert project["sources"]["not_imported"] == 1, "the changed source waits for the project's own update"
 
 
 def test_taking_the_offer_adds_what_is_missing(migrated):
@@ -536,6 +573,116 @@ def test_cli_says_what_is_missing_and_how_to_import_it(cli):
     assert "--missing-identifications replace" in result.output
     # nobody is there to ask
     assert "Import them now" not in result.output
+
+
+def test_cli_says_what_a_second_run_imported(cli):
+    result = cli()
+
+    assert result.exit_code == 0, result.output
+    assert (
+        "  demo  already migrated, kept  continued: 1 source, 1 identification file"
+        " imported that an earlier run left out" in result.output
+    )
+
+
+def test_the_cli_says_when_the_server_gave_up_on_a_file_and_when_an_import_crashed():
+    """The causes, where the counts of errors said nothing"""
+    files = {
+        "files": 178,
+        "files_with_problems": 2,
+        "needs_translation": 0,
+        "translation_errors": 1,
+        "aborted": 1,
+        "not_imported": 2,
+        "import_errors": 0,
+        "import_failed": 1,
+        "problems": [
+            {
+                "path": "identifications/ids.cli",
+                "status": "E",
+                "import_status": "N",
+                "errors": 10,
+                "import_errors": 0,
+                "problem": "translated with errors; not imported",
+                "aborted": True,
+                "first_error": "ERROR: ids.cli line 2784 ** Error: missing element(s) in rperson(rp-647/m) must have: sex sname",
+                "import_error": None,
+            },
+            {
+                "path": "sources/date.cli",
+                "status": "V",
+                "import_status": "N",
+                "errors": 0,
+                "import_errors": 0,
+                "problem": "not imported; import failed",
+                "aborted": False,
+                "first_error": None,
+                "import_error": "ValueError: invalid literal for int() with base 10: 'dia'",
+            },
+        ],
+    }
+
+    line = cli_module._files_line("sources", files)
+    lines = cli_module._problem_lines(files)
+
+    assert (
+        "1 translated with errors (1 given up by the Kleio server), 2 not imported, 0 imported with errors,"
+        " 1 of those crashed on import" in line
+    )
+    assert lines[1] == (
+        "        the Kleio server gave up on it: all after the first error below was not translated. Look there."
+    )
+    assert lines[2].endswith("must have: sex sname")
+    assert lines[4] == "        its import raised: ValueError: invalid literal for int() with base 10: 'dia'"
+
+
+def test_the_cli_counts_the_notebooks():
+    """In the plan, in what was copied, in what a second run brought over"""
+    planned = cli_module._planned_project_lines(
+        {
+            "name": "demo",
+            "link_strategy": "exports",
+            "ident_exports": [],
+            "work_files": {"notebooks": 7, "inferences": 1},
+            "users": [],
+            "ident_from": {},
+        }
+    )
+    assert "  demo  links: exports  ident exports: 0  notebooks: 7 files, inferences: 1\n" in planned
+
+    fresh = cli_module._migrated_project_lines(
+        {
+            "name": "demo",
+            "files_copied": {
+                "sources": 178,
+                "structures": 2,
+                "identifications": 1,
+                "notebooks": 7,
+                "inferences": 1,
+                "extras": 6,
+                "kept": 0,
+            },
+        }
+    ).split("\n")
+    assert fresh[0] == "  demo  sources: 178  structures: 2  idents: 1  notebooks: 7  inferences: 1  extras: 6"
+
+    again = cli_module._migrated_project_lines(
+        {
+            "name": "demo",
+            "already_migrated": True,
+            "brought_over": {"notebooks": 7, "inferences": 1, "extras": 0, "kept": 1},
+        }
+    ).split("\n")
+    assert again[1] == "    brought over: notebooks 7 files, inferences 1; 1 already there, kept"
+
+    nothing = cli_module._migrated_project_lines(
+        {
+            "name": "demo",
+            "already_migrated": True,
+            "brought_over": {"notebooks": 0, "inferences": 0, "extras": 0, "kept": 0},
+        }
+    )
+    assert len(nothing.split("\n")) == 1, "nothing brought over is not a line"
 
 
 def test_cli_imports_adding_what_is_missing(cli):

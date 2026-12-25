@@ -7,13 +7,17 @@ fixture, and live-MariaDB export is skipped unless MHK is installed.
 """
 
 import sqlite3
+from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import create_engine, text
 
 from timelink.api.database import TimelinkDatabase
+from timelink.api.models import KleioImportedFile
 from timelink.api.projects import read_registry
+from timelink.mhk import migrate as migration
 from timelink.mhk.migrate import (
     LEVEL_TO_ACCESS,
     migrate_mhk_home,
@@ -147,6 +151,73 @@ def test_migrate_project_copies_sources_not_byproducts(mhk_home, tmp_path):
     # the file: often stale, sometimes empty or corrupt. The Timelink server
     # makes its own, so it is not taken.
     assert not (project / "identifications" / "mhk_identification_demo.json").exists()
+
+
+def test_the_notebooks_and_the_inferences_are_copied_and_the_extras_only_when_asked(mhk_home, tmp_path):
+    """The notebooks are the work of the researchers: they come with the project"""
+    project = mhk_home / "sources" / "demo"
+    _write(project / "notebooks" / "analysis.ipynb", "{}")
+    _write(project / "notebooks" / "data.json", "[]")  # data of a notebook, not a byproduct of a translation
+    _write(project / "notebooks" / "README.md", "# the notebooks of the project")
+    _write(project / "notebooks" / ".venv" / "pyvenv.cfg", "a virtual environment is pruned")
+    _write(project / "inferences" / "deduced.cli", "kleio$gacto2.str\n")
+    _write(project / "extras" / "manual.docx", "x")
+
+    scanned = {p["name"]: p for p in scan_mhk_home(mhk_home)["projects"]}
+    assert scanned["demo"]["work_files"] == {"notebooks": 3, "inferences": 1}
+
+    result = migrate_project(project, tmp_path / "timelink-home")
+
+    copied = result["files_copied"]
+    assert (copied["notebooks"], copied["inferences"], copied["extras"], copied["kept"]) == (3, 1, 0, 0)
+    notebooks = Path(result["path"]) / "notebooks"
+    assert (notebooks / "analysis.ipynb").is_file() and (notebooks / "data.json").is_file()
+    assert (Path(result["path"]) / "inferences" / "deduced.cli").is_file()
+    assert (notebooks / "README.md").read_text(
+        encoding="utf-8"
+    ) == "# the notebooks of the project", "over the scaffold's"
+    assert not (notebooks / ".venv").exists()
+    assert not (Path(result["path"]) / "extras").exists()
+
+    with_extras = migrate_project(project, tmp_path / "with-extras", with_extras=True)
+
+    assert with_extras["files_copied"]["extras"] == 1
+    assert (Path(with_extras["path"]) / "extras" / "manual.docx").is_file()
+
+
+def test_a_second_run_brings_over_the_notebooks_it_has_not_and_keeps_those_it_has(mhk_home, tmp_path):
+    """A first run before the notebooks were taken, or notebooks added in MHK since
+
+    A README the Timelink scaffold wrote gives way to the MHK project's one;
+    any other file there is kept as it is.
+    """
+    to_home = tmp_path / "timelink-home"
+    registry = tmp_path / "registry.json"
+    project = mhk_home / "sources" / "demo"
+    assert migrate_mhk_home(mhk_home, to_home, skip_rebuild=True, registry_path=registry)["errors"] == []
+    notebooks = to_home / "projects" / "demo" / "notebooks"
+    (notebooks / "mine.ipynb").write_text("{}", encoding="utf-8")  # written in the Timelink project since
+    _write(project / "notebooks" / "analysis.ipynb", '{"cells": []}')
+    _write(project / "notebooks" / "mine.ipynb", '{"edited": "in MHK"}')
+    _write(project / "notebooks" / "README.md", "# the notebooks of the project")
+    _write(project / "inferences" / "README.md", "# the inference rules of the project")
+
+    second = migrate_mhk_home(mhk_home, to_home, skip_rebuild=True, registry_path=registry)
+
+    assert second["errors"] == []
+    by_name = {p["name"]: p for p in second["projects"]}
+    assert by_name["demo"]["brought_over"] == {"notebooks": 2, "inferences": 1, "extras": 0, "kept": 1}
+    assert by_name["other"]["brought_over"] == {"notebooks": 0, "inferences": 0, "extras": 0, "kept": 0}
+    assert (notebooks / "analysis.ipynb").read_text(encoding="utf-8") == '{"cells": []}'
+    assert (notebooks / "mine.ipynb").read_text(encoding="utf-8") == "{}", "not overwritten"
+    assert (notebooks / "README.md").read_text(encoding="utf-8") == "# the notebooks of the project"
+    assert not (to_home / "projects" / "demo" / "extras").exists()
+
+    third = migrate_mhk_home(mhk_home, to_home, skip_rebuild=True, registry_path=registry)
+
+    demo = {p["name"]: p for p in third["projects"]}["demo"]
+    assert demo["brought_over"] == {"notebooks": 0, "inferences": 0, "extras": 0, "kept": 4}, "all there already"
+    assert (notebooks / "mine.ipynb").read_text(encoding="utf-8") == "{}"
 
 
 def test_dry_run_changes_nothing(mhk_home, tmp_path):
@@ -397,3 +468,239 @@ def test_full_migration_with_rebuild(mhk_home, tmp_path):
         imported = set(session.execute(text("SELECT id FROM sources")).scalars())
     database.engine.dispose()
     assert {"b1685", "doc4"} <= imported
+
+
+# --------------------------- a run that ended too early, and files the Kleio server gave up on
+
+
+def _listed(path, status, import_status, errors=0, import_errors=0):
+    """A Kleio file as the server lists it and the database knows it"""
+    return SimpleNamespace(
+        path=path,
+        status=SimpleNamespace(value=status),
+        import_status=SimpleNamespace(value=import_status),
+        errors=errors,
+        import_errors=import_errors,
+    )
+
+
+class _ListingServer:
+    """A Kleio server that lists files and gives their reports, and nothing more"""
+
+    def __init__(self, files, reports=None):
+        self.files = files
+        self.reports = reports or {}
+        self.reported = []
+
+    def get_translations(self, path="", recurse=True):
+        return list(self.files)
+
+    def get_report(self, kfile):
+        self.reported.append(kfile.path)
+        return self.reports.get(kfile.path)
+
+
+ABORTED = (
+    "** Processing rperson record rperson$rp-1754/domingos goncalves/m/status=N\n"
+    "*** ERROR: MAXIMUM NUMBER OF ERRORS REACHED. TRANSLATION ABORTED.\n"
+    "*** End of File\n\n"
+    "ERROR: identifications/cli line 2784 ** Error: missing element(s) in rperson(rp-647/domingos cardoso/m)"
+    " must have: sex sname\n"
+)
+
+
+def _as_listed(db, files, match_path=False):
+    """get_import_status when there is no database: the files as the server lists them"""
+    return files
+
+
+def test_a_translation_the_server_gave_up_on_is_reported_with_its_first_error(monkeypatch):
+    """Ten errors can be the rest of a file lost: the first error says where to look
+
+    An identification file of an MHK home had a quote that was never closed; from
+    there the server misread every line, gave up after ten errors, and 788 of
+    its 990 real persons never reached the database. The report said "10
+    translation errors".
+    """
+    files = [
+        _listed("ids/gave-up.cli", "E", "E", errors=10, import_errors=1026),
+        _listed("ids/with-errors.cli", "E", "I", errors=3),
+        _listed("ids/clean.cli", "V", "I"),
+    ]
+    server = _ListingServer(
+        files, {"ids/gave-up.cli": ABORTED, "ids/with-errors.cli": "ERROR: ids/with-errors.cli line 3 ** Error: a name"}
+    )
+    monkeypatch.setattr(migration, "get_import_status", _as_listed)
+
+    report = migration._files_report(None, server, "ids")
+
+    assert (report["files"], report["translation_errors"], report["aborted"]) == (3, 2, 1)
+    gave_up, with_errors = report["problems"]
+    assert gave_up["aborted"] is True and gave_up["first_error"] == ABORTED.splitlines()[-1]
+    assert with_errors["aborted"] is False and with_errors["first_error"] is None
+    assert server.reported == ["ids/gave-up.cli", "ids/with-errors.cli"], "only the files with translation errors"
+
+
+def test_an_import_that_crashed_is_in_the_report_with_its_exception(monkeypatch):
+    """A file whose import raised says so, where before it was only not imported"""
+    files = [_listed("sources/date.cli", "V", "N"), _listed("sources/truncated.cli", "E", "N")]
+    monkeypatch.setattr(migration, "get_import_status", _as_listed)
+    failed = [
+        {"path": "sources/date.cli", "error": "ValueError: invalid literal for int() with base 10: 'dia'"},
+        {"path": "sources/truncated.cli", "error": "SAXParseException: no element found"},
+    ]
+
+    report = migration._files_report(None, _ListingServer(files, {"sources/truncated.cli": ABORTED}), "sources", failed)
+
+    assert (report["not_imported"], report["import_failed"], report["aborted"]) == (2, 2, 1)
+    date, truncated = report["problems"]
+    assert date["problem"] == "not imported; import failed" and "dia" in date["import_error"]
+    assert truncated["problem"] == "translated with errors; not imported; import failed"
+    assert truncated["aborted"] is True, "both things wrong with it are said"
+
+
+def test_a_report_the_server_cannot_give_costs_nothing(monkeypatch):
+    """The first error of an aborted translation is a courtesy"""
+    files = [_listed("sources/gave-up.cli", "E", "I", errors=10)]
+
+    class Speechless(_ListingServer):
+        def get_report(self, kfile):
+            raise RuntimeError("the server cannot give the report")
+
+    monkeypatch.setattr(migration, "get_import_status", _as_listed)
+
+    report = migration._files_report(None, Speechless(files), "sources")
+
+    assert (report["aborted"], report["translation_errors"]) == (0, 1)
+    assert report["problems"][0]["aborted"] is False
+
+
+def test_the_files_whose_import_failed_on_a_real_entity_not_there_yet(tmp_path):
+    """A file can point to a real person declared in a file imported after it"""
+    db = TimelinkDatabase(db_url=f"sqlite:///{tmp_path}/left_out.db")
+    with db.session() as session:
+        for path, report in (
+            (
+                "projects/p/identifications/a-ids.cli",
+                "ERROR: a-ids.cli line 7 processing attach_to_rentity relation rp-1-occ1: Real entity rp-1 not found",
+            ),
+            (
+                "projects/p/identifications/z-ids.cli",
+                "ERROR: z-ids.cli line 9 processing attach_to_rentity relation rp-9-occ1:"
+                " OccurrenceMissingError: Error, per1 must exist in the database",
+            ),
+            ("projects/p/sources/a.cli", "ERROR: a.cli line 1: Real entity rp-1 not found"),
+        ):
+            session.add(
+                KleioImportedFile(
+                    path=path,
+                    name=Path(path).name,
+                    structure="gacto2.str",
+                    translator="KleioTranslator",
+                    translation_date=datetime(2026, 12, 25),
+                    error_rpt=report,
+                )
+            )
+        session.commit()
+    files = [
+        _listed("projects/p/identifications/a-ids.cli", "V", "E"),
+        _listed("projects/p/identifications/z-ids.cli", "V", "E"),
+    ]
+
+    waiting = migration._files_waiting_for_a_real_entity(db, _ListingServer(files), "projects/p/identifications")
+
+    assert [kfile.path for kfile in waiting] == [
+        "projects/p/identifications/a-ids.cli"
+    ], "not the one failing on an occurrence, nor a file of the sources"
+    db.engine.dispose()
+
+
+class _RecordingDatabase:
+    """A project database that records what the import from sources is asked"""
+
+    def __init__(self, outcome=None):
+        self.calls = []
+        self.outcome = outcome or {"imported": [], "failed": []}
+
+    def update_from_sources(self, path, **options):
+        self.calls.append(("update", path, options))
+        return self.outcome
+
+    def import_from_xml(self, kfile, kserver=None, return_stats=True):
+        self.calls.append(("again", kfile.path))
+
+
+def test_identification_files_are_imported_again_for_the_real_persons_they_lacked(monkeypatch):
+    files = [_listed("ids/a.cli", "V", "E"), _listed("ids/z.cli", "V", "E")]
+    db = _RecordingDatabase()
+    counts = iter([2, 0])
+    monkeypatch.setattr(migration, "_count_by_import_status", lambda *args: next(counts))
+    monkeypatch.setattr(migration, "_files_waiting_for_a_real_entity", lambda db, server, path: [files[0]])
+    monkeypatch.setattr(
+        migration, "_files_report", lambda db, server, path, failed=(): {"files": len(files), "failed": failed}
+    )
+
+    result = migration._import_identifications(db, _ListingServer(files), "ids")
+
+    assert db.calls == [
+        ("update", "ids", {"match_path": True, "with_translation_errors": True, "max_wait": None}),
+        ("again", "ids/a.cli"),
+    ], "all the files once, then the one that lacked a real entity"
+    assert result == {"files": 2, "failed": [], "imported_again": ["ids/a.cli"], "imported": 2}
+
+
+def test_in_a_project_already_migrated_the_identification_files_with_errors_are_imported_again(monkeypatch):
+    db = _RecordingDatabase()
+    counts = iter([3, 1])
+    monkeypatch.setattr(migration, "_count_by_import_status", lambda *args: next(counts))
+    monkeypatch.setattr(migration, "_files_waiting_for_a_real_entity", lambda db, server, path: [])
+    monkeypatch.setattr(migration, "_files_report", lambda db, server, path, failed=(): {"files": 3})
+
+    result = migration._import_identifications(db, _ListingServer([]), "ids", left_over=True)
+
+    assert db.calls == [
+        (
+            "update",
+            "ids",
+            {
+                "match_path": True,
+                "with_translation_errors": True,
+                "with_import_errors": True,
+                "skip_updated": True,
+                "max_wait": None,
+            },
+        )
+    ]
+    assert result["imported"] == 2, "never imported, or imported with errors: two of the three"
+
+
+def test_a_project_already_migrated_is_continued_not_rebuilt(mhk_home, tmp_path, monkeypatch):
+    """Running the command again imports what an earlier run left out; nothing is copied or built again"""
+    to_home = tmp_path / "timelink-home"
+    registry = tmp_path / "registry.json"
+    migrate_mhk_home(mhk_home, to_home, skip_rebuild=True, registry_path=registry)
+    continued = []
+
+    def continue_project(name, home, db_type, server):
+        continued.append(name)
+        return {
+            "sources": {"files": 2, "files_with_problems": 1},
+            "sources_imported": 2,
+            "identification_files": {"files": 1, "files_with_problems": 0},
+            "identification_files_imported": 1,
+        }
+
+    monkeypatch.setattr(migration, "is_mhk_installed", lambda: False)
+    monkeypatch.setattr(migration, "_has_database", lambda *args: True)
+    monkeypatch.setattr(migration, "_continue_project", continue_project)
+    server = object()
+
+    second = migrate_mhk_home(mhk_home, to_home, registry_path=registry, kleio_server=server)
+
+    assert second["errors"] == []
+    assert continued == ["demo", "other"], "each project already migrated, with the server the command has"
+    demo = next(p for p in second["projects"] if p["name"] == "demo")
+    assert demo["already_migrated"] is True and "files_copied" not in demo
+    assert demo["continued"] == {"sources": 2, "identification_files": 1}
+    assert demo["sources"] == {"files": 2, "files_with_problems": 1}, "reported as after a rebuild"
+    assert demo["identification_files"] == {"files": 1, "files_with_problems": 0}

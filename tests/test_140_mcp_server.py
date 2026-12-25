@@ -10,8 +10,11 @@ import asyncio
 from pathlib import Path
 
 import pytest
+from sqlalchemy import text
 
 from timelink.api.database import TimelinkDatabase
+from timelink.api.database_utils import get_import_status as import_status_of
+from timelink.api.models import Attribute
 from timelink.mcp import McpSettings, configure, get_context, reset_context
 from timelink.mcp.guide import topic_names
 from timelink.mcp.hints import closest
@@ -74,6 +77,71 @@ EXPECTED_TOOLS = {
 }
 
 
+def _attempt(thunk):
+    """The value, or why it could not be had: the diagnosis must not fail itself"""
+    try:
+        return thunk()
+    except Exception as exc:  # noqa: BLE001
+        return f"{type(exc).__name__}: {exc}"
+
+
+def _why_incomplete(database, kleio_server, files) -> str:
+    """What the database and the translation files hold, for when the sources did not come in complete"""
+    home = Path(kleio_server.kleio_home)
+    parts = []
+    with database.session() as session:
+        counts = {}
+        for table in ("entities", "persons", "attributes", "nattributes", "classes", "class_attributes"):
+            counts[table] = _attempt(lambda t=table: session.execute(text(f"select count(*) from {t}")).scalar())
+        parts.append(f"rows: {counts}")
+        parts.append(
+            "persons with a name: "
+            + str(
+                _attempt(lambda: session.execute(text("select count(*) from persons where name is not null")).scalar())
+            )
+        )
+        parts.append(
+            "persons of b1685 with a name: "
+            + str(
+                _attempt(
+                    lambda: session.execute(
+                        text("select count(*) from persons where id like 'b1685%' and name is not null")
+                    ).scalar()
+                )
+            )
+        )
+        parts.append(
+            "attribute types of the entities of b1685: "
+            + str(
+                _attempt(
+                    lambda: session.execute(
+                        text(
+                            "select a.the_type, count(*) from attributes a join entities e on e.id = a.id"
+                            " where e.id like 'b1685%' group by a.the_type order by 2 desc limit 8"
+                        )
+                    ).all()
+                )
+            )
+        )
+    for kfile in files:
+        source = home / kfile.path
+        xml, rpt = source.with_suffix(".xml"), source.with_suffix(".rpt")
+
+        def describe(source=source, xml=xml, rpt=rpt):
+            content = xml.read_text(encoding="utf-8", errors="replace")
+            newer = round(source.stat().st_mtime - xml.stat().st_mtime, 3)
+            tail = rpt.read_text(encoding="utf-8", errors="replace").splitlines()[-2:] if rpt.exists() else None
+            head = source.read_text(encoding="utf-8").splitlines()[0][:60]
+            return (
+                f"{source.name}: source head {head!r}; xml {xml.stat().st_size} bytes,"
+                f" 'residencia' {content.count('residencia')} times, {content.count('<group')} groups;"
+                f" report tail {tail}; source newer than xml by {newer}s"
+            )
+
+        parts.append(str(_attempt(describe)))
+    return "\n".join(parts)
+
+
 @pytest.fixture(scope="module")
 def mcp_setup(kleio_server, tmp_path_factory):
     """Create the reference database and point the MCP context at it.
@@ -88,7 +156,7 @@ def mcp_setup(kleio_server, tmp_path_factory):
 
     # build the database with the library, attaching the session server
     database = TimelinkDatabase(TEST_DB, "sqlite", db_path=str(sqlite_dir), kleio_server=kleio_server)
-    database.update_from_sources(TEST_SOURCES)
+    outcome = database.update_from_sources(TEST_SOURCES)
 
     configure(
         McpSettings(
@@ -98,6 +166,32 @@ def mcp_setup(kleio_server, tmp_path_factory):
             kleio_token=kleio_server.get_token(),
         )
     )
+
+    # the sources must have come in complete: the tests below read them, and
+    # a database built out of half a translation would fail them for reasons
+    # of its own. Said here, where the log of the build is shown with it.
+    files = import_status_of(database, kleio_server.get_translations(path=TEST_SOURCES, recurse=True), match_path=True)
+    standing = {
+        kfile.path.rsplit("/", 1)[-1]: (
+            kfile.status.value,
+            kfile.errors,
+            kfile.import_status.value if kfile.import_status else None,
+        )
+        for kfile in files
+    }
+    with database.session() as session:
+        residences = session.query(Attribute).filter(Attribute.the_type == "residencia").count()
+    if outcome["failed"] or residences == 0:
+        details = _why_incomplete(database, kleio_server, files)
+        reset_context()
+        with database.session() as session:
+            database.drop_db(session=session)
+        raise AssertionError(
+            "the reference sources did not come in complete: "
+            f"{outcome['failed']}; files (status, translation errors, import status): {standing};"
+            f" attributes residencia: {residences}\n{details}"
+        )
+
     yield {
         "db_name": TEST_DB,
         "project": "test-mcp",

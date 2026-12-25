@@ -18,9 +18,11 @@ from timelink.kleio.importer import import_from_xml
 
 from .database_utils import get_import_status, last_imported_by_name, translation_location
 
-#: seconds after which a requested translation that never left "needs
-#: translation", while no other requested file is in progress, is asked for again
-TRANSLATION_START_TIMEOUT = 15
+#: seconds of quiet (no requested file in progress, nothing changed) after
+#: which a translation that never left "needs translation" is asked for again
+TRANSLATION_START_TIMEOUT = 60
+#: with no limit of time, seconds without any change that end the wait
+NO_PROGRESS_TIMEOUT = 1800
 
 
 class DatabaseKleioMixin:
@@ -184,6 +186,8 @@ class DatabaseKleioMixin:
         with_import_warnings=False,
         force=False,
         match_path=False,
+        max_wait=600,
+        skip_updated=False,
     ):
         """Synchronize the database with source files using an attached Kleio server.
 
@@ -208,6 +212,18 @@ class DatabaseKleioMixin:
                 current status. Defaults to False.
             match_path (bool, optional): If True, match files by full path instead of
                 just filename. Defaults to False.
+            max_wait (int | None, optional): Seconds to wait for the translations asked
+                for. None waits with no limit, until nothing changes for
+                :data:`NO_PROGRESS_TIMEOUT` seconds. Defaults to 600.
+            skip_updated (bool, optional): If True, files changed since their last import
+                are left as they are; only files never imported are (and those imported
+                with errors or warnings, when asked for). Defaults to False.
+
+        Returns:
+            dict: ``{'imported': [paths], 'failed': [{'path', 'error'}]}``: the files
+            whose import ran, and those whose import raised, with the exception.
+            A file that is not in the database complete because its translation has
+            errors is among ``imported``: its errors are in the import status.
 
         Raises:
             ValueError: If no Kleio server is attached to the database.
@@ -237,6 +253,7 @@ class DatabaseKleioMixin:
                     source_path=path,
                     source_recurse=recurse,
                     with_translation_errors=with_translation_errors,
+                    max_wait=max_wait,
                 )
             # import the files
             to_import = self.kserver.get_translations(path=path, recurse=recurse, status="V")  # TODO recurse make param
@@ -254,7 +271,10 @@ class DatabaseKleioMixin:
                     with_import_warnings,
                     match_path=match_path,
                 )
+                if skip_updated:
+                    import_needed = [file for file in import_needed if file.import_status != import_status_enum.U]
 
+            outcome = {"imported": [], "failed": []}
             for kfile in import_needed:
                 kfile: KleioFile
                 with self.session() as session:
@@ -267,12 +287,16 @@ class DatabaseKleioMixin:
                             options={"return_stats": True, "mode": "TL", **options},
                         )
                         logging.debug("Imported %s: %s", kfile.path, stats)
+                        outcome["imported"].append(kfile.path)
                         time.sleep(1)
                     except Exception as e:
                         session.rollback()
                         logging.error("Unexpected error:")
                         logging.error("Error: %s", e)
+                        # kept: a file whose import crashed is otherwise only "not imported"
+                        outcome["failed"].append({"path": kfile.path, "error": f"{type(e).__name__}: {e}"})
                         continue
+            return outcome
 
     def _wait_for_translations(
         self,
@@ -288,9 +312,15 @@ class DatabaseKleioMixin:
         state, so watching only P/Q is not enough: a failed file disappears from
         that watch and would be silently skipped at import time. Files observed to
         revert from P/Q back to T are retried once; files that fail again, end with
-        translation errors, or do not finish before max_wait are logged as errors.
-        A requested file that never leaves "T" while nothing else is in progress
-        is requested again once after ``TRANSLATION_START_TIMEOUT`` seconds.
+        translation errors, or do not finish in time are logged as errors.
+
+        A requested file that never leaves "T" is asked for again, once, when
+        no requested file is in progress and nothing changed for
+        ``TRANSLATION_START_TIMEOUT`` seconds: a request that started no job
+        (seen for a file asked for right after a long batch; asking again
+        translated it in seconds). A server that takes a while to pick up a
+        large batch is left alone meanwhile: asking at once for the files not
+        started yet had the whole batch translated twice.
 
         Statuses are polled with a single server call per iteration (scoped to
         ``source_path``), so polling cost stays constant no matter how many
@@ -305,27 +335,35 @@ class DatabaseKleioMixin:
             with_translation_errors (bool, optional): If True, files that finish with
                 translation errors are not reported as errors (they will be imported
                 anyway by the caller). Defaults to False.
-            max_wait (int, optional): Maximum seconds to wait for all translations
-                to reach a terminal status. Defaults to 600.
+            max_wait (int | None, optional): Seconds to wait at most for the
+                translations. None is no limit: the wait ends when nothing changed
+                for ``NO_PROGRESS_TIMEOUT`` seconds. Defaults to 600.
         """
         terminal = {"V", "W", "E"}
         pending = set(paths)
-        active = set()  # files ever seen in P or Q since last (re)request
-        retried = set()
-        requested_again = set()
-        requested = {rpath: time.time() for rpath in paths}
-        deadline = time.time() + max_wait
+        active = set()  # files seen in P or Q since their last (re)request
+        retried = set()  # files whose failed translation was asked for again
+        asked_again = set()  # files whose translation that never started was asked for again
+        deadline = None if max_wait is None else time.time() + max_wait
+        last_change = time.time()  # when a file of this batch last changed status
         logging.debug("Waiting for translations to finish")
-        while pending and time.time() < deadline:
+        while True:
+            now = time.time()
+            out_of_time = now >= deadline if deadline is not None else now - last_change >= NO_PROGRESS_TIMEOUT
+            if not pending or out_of_time:
+                break
             listing = self.kserver.get_translations(path=source_path, recurse=source_recurse)
             statuses = {kfile.path: kfile.status.value for kfile in listing}
             now = time.time()
             for rpath in list(pending):
                 status = statuses.get(rpath)
                 if status in {"P", "Q"}:
-                    active.add(rpath)
+                    if rpath not in active:
+                        active.add(rpath)
+                        last_change = now
                 elif status in terminal:
                     pending.discard(rpath)
+                    last_change = now
                     if status == "E" and not with_translation_errors:
                         logging.error(
                             "Translation of %s finished with errors; file will not be imported",
@@ -335,41 +373,42 @@ class DatabaseKleioMixin:
                     if rpath not in retried:
                         retried.add(rpath)
                         active.discard(rpath)
-                        requested[rpath] = now
+                        last_change = now
                         logging.warning("Translation of %s failed; retrying", rpath)
                         self.kserver.translate(rpath, recurse="no", spawn="no")
                     else:
                         pending.discard(rpath)
+                        last_change = now
                         logging.error(
                             "Translation of %s failed twice; file will not be imported",
                             rpath,
                         )
-                elif (
-                    status in (None, "T")
-                    and rpath not in active
-                    and rpath not in requested_again
-                    and not pending & active
-                    and now - requested[rpath] >= TRANSLATION_START_TIMEOUT
-                ):
-                    # nothing is in progress and this one never left "needs
-                    # translation": its request did not start it (seen for a
-                    # file asked for right after a long batch; asking again
-                    # translated it in seconds). Ask once more.
-                    requested_again.add(rpath)
-                    requested[rpath] = now
+                # "T" or absent from the listing, and never active: not started
+                # yet, its turn in the batch may be coming
+            never_started = [rpath for rpath in pending if rpath not in active and rpath not in asked_again]
+            if never_started and not pending & active and now - last_change >= TRANSLATION_START_TIMEOUT:
+                # the server is not working on this batch and nothing changed for a
+                # while: these requests started no job. Ask once more.
+                for rpath in never_started:
+                    asked_again.add(rpath)
                     logging.warning("Translation of %s did not start; requesting it again", rpath)
                     self.kserver.translate(rpath, recurse="no", spawn="no")
-                # "T" or absent from the listing, and never active, while other
-                # files are in progress or the request is still fresh: job not
-                # yet registered on the server; keep waiting
+                last_change = now
             if pending:
                 time.sleep(1)
         for rpath in sorted(pending):
-            logging.error(
-                "Translation of %s did not complete within %ss; file will not be imported",
-                rpath,
-                max_wait,
-            )
+            if deadline is None:
+                logging.error(
+                    "Translation of %s did not complete: nothing changed for %ss; file will not be imported",
+                    rpath,
+                    NO_PROGRESS_TIMEOUT,
+                )
+            else:
+                logging.error(
+                    "Translation of %s did not complete within %ss; file will not be imported",
+                    rpath,
+                    max_wait,
+                )
 
     def import_from_xml(self, file: str | KleioFile, kserver=None, return_stats=True):
         """Import one file
