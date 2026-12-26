@@ -35,6 +35,14 @@ History
   connections of the host, so every server leaves its port taken for a
   minute for a plain bind: servers started in quick succession (the
   test suite on CI) ran out of the range 8088-8099.
+* An import keeps the name of the persons, their sex and the type of
+  the attributes whatever element classes other code left alive. The
+  classes of the elements ``nome``, ``sexo``, ``tipo`` are made when a
+  group declares them as synonyms and live until the garbage collector
+  runs; a group built in Python after that (as the tests of the groups
+  do) got classes of the same names that stand for nothing else, and
+  an import made while they were alive lost those values (the tests of
+  the MCP server failed so on CI, at times).
 
 **Other changes:**
 
