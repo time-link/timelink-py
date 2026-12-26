@@ -14,7 +14,8 @@ from sqlalchemy import text
 
 from timelink.api.database import TimelinkDatabase
 from timelink.api.database_utils import get_import_status as import_status_of
-from timelink.api.models import Attribute
+from timelink.api.models import Attribute, Person, REntity
+from timelink.kleio.groups import KElement
 from timelink.mcp import McpSettings, configure, get_context, reset_context
 from timelink.mcp.guide import topic_names
 from timelink.mcp.hints import closest
@@ -139,6 +140,17 @@ def _why_incomplete(database, kleio_server, files) -> str:
             )
 
         parts.append(str(_attempt(describe)))
+
+    def element_classes():
+        """The classes alive with the names the export gives its elements: with one that
+        extends nothing but KElement alive, an import lost a name, a sex or a type
+        (tests/test_016_import_element_class.py)"""
+        return {
+            name: [[base.__name__ for base in klass.__mro__] for klass in KElement.get_classes_for(name)]
+            for name in ("nome", "sexo", "tipo", "valor")
+        }
+
+    parts.append("element classes: " + str(_attempt(element_classes)))
     return "\n".join(parts)
 
 
@@ -181,7 +193,9 @@ def mcp_setup(kleio_server, tmp_path_factory):
     }
     with database.session() as session:
         residences = session.query(Attribute).filter(Attribute.the_type == "residencia").count()
-    if outcome["failed"] or residences == 0:
+        unnamed = session.query(Person).filter(Person.id.like("b1685%"), Person.name.is_(None)).count()
+        abreu = session.query(REntity).filter(REntity.description == "António de Abreu").count()
+    if outcome["failed"] or residences == 0 or unnamed or not abreu:
         details = _why_incomplete(database, kleio_server, files)
         reset_context()
         with database.session() as session:
@@ -189,7 +203,8 @@ def mcp_setup(kleio_server, tmp_path_factory):
         raise AssertionError(
             "the reference sources did not come in complete: "
             f"{outcome['failed']}; files (status, translation errors, import status): {standing};"
-            f" attributes residencia: {residences}\n{details}"
+            f" attributes residencia: {residences}; persons of b1685 without a name: {unnamed};"
+            f" real entity 'António de Abreu': {abreu}\n{details}"
         )
 
     yield {

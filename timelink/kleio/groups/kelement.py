@@ -39,6 +39,9 @@ class KElement:
     comment: str = None
     original: str = None
     _element_class = None
+    # True of a class made for the name of an element, that stands for no class in
+    # particular (KElement.extend): it answers to its name alone.
+    _generic = False
 
     @property
     def element_class(self):
@@ -125,6 +128,7 @@ class KElement:
         """
         new_kelement = type(name, (cls,), {})
         new_kelement.name = name
+        new_kelement._generic = cls is KElement or cls._generic
         return new_kelement
 
     @classmethod

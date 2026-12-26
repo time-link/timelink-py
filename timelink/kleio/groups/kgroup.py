@@ -778,20 +778,30 @@ class KGroup:
                       (core, cooment, original) or a value
         :param element_class: class of element as string; if none arg is used to find class
 
-        TODO: the question is what is the class of the KElement to be stored
-        if value is a KElement then it already has a class
+        A KElement knows its class: the one it was created with, or the one the
+        translation gave it (the CLASS of the export). That class is taken when the
+        name of the element has no class of its own to give: none, or one made on
+        the fly for that name (``KElement.extend``), which stands for nothing else.
         """
-        # TODO: this is wrong. if value is a KElement it should be stored as such
-
         if element_class is None:
             kelement = KElement.get_class_for(arg)
         else:
             kelement = KElement.get_class_for(element_class)
-        if kelement is None and isinstance(value, KElement):
-            if isinstance(value.element_class, KElement):
-                kelement = value.element_class
-            else:
-                kelement = KElement.get_class_for(value.element_class)
+        if kelement is None or kelement._generic:
+            # Classes are made on the fly for elements nobody declares, and live
+            # until the garbage collector runs. With one alive named like an element
+            # of a translation, the element would stop answering to the class the
+            # translation gave it, and on import a name (nome of class name), a sex
+            # or the type of an attribute would be lost.
+            value_class = None
+            if isinstance(value, KElement):
+                value_class = value.element_class
+                if isinstance(value_class, str):
+                    value_class = KElement.get_class_for(value_class)
+                if not (isinstance(value_class, type) and issubclass(value_class, KElement)):
+                    value_class = None
+            if value_class is not None and (kelement is None or not issubclass(kelement, value_class)):
+                kelement = value_class
         if kelement is None:  # if there is no KElement class we create it
             kelement = KElement.extend(arg)
             warnings.warn(

@@ -207,6 +207,26 @@ def test_kelement_extend_6():
     assert ano.core == 2021  # get the more specialized
 
 
+def test_element_keeps_the_class_of_its_translation():
+    """A class with the name of an element does not hide the class of the element
+
+    Classes are made on the fly for elements nobody declares (KElement.extend).
+    With one alive that has the name of an element of a translation and extends
+    nothing, the element must still answer to the class the translation gives
+    it, else its value is lost on import: the name of a person, the type of an
+    attribute.
+    """
+    especie = KElement.extend("especie")  # noqa: F841  alive while the element is stored
+    group = KGroup.extend("gespecie", position=["especie"])()
+    element = KElement("especie", "residencia")
+    element.element_class = "type"  # the CLASS of the export, as the SAX handler sets it
+    group["especie"] = element
+    stored = group.get_element_by_name_or_class(KType.name)
+    assert stored is group.especie
+    assert stored.core == "residencia"
+    assert stored.extends(KType.name)
+
+
 def test_kdate():
     d = KDate("2021-12-10")
     assert d.name == "date"
