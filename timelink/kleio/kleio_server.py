@@ -658,7 +658,12 @@ class KleioServer:
         return result
 
     def translate(
-        self, path: str, recurse: str = "yes", spawn: str = "yes", token=None
+        self,
+        path: str,
+        recurse: str = "yes",
+        spawn: str = "yes",
+        token=None,
+        structure: str | None = None,
     ):
         """Translate sources from kleio server
 
@@ -668,6 +673,9 @@ class KleioServer:
         :type recurse: str, optional
         :param spawn: if "yes" spawn a translation process for each file
         :type spawn: str, optional
+        :param structure: optional structure identifier for the translation.
+            If omitted, the server uses its default structure.
+        :type structure: str, optional
 
         :return: kleio server API response
         :rtype: dict
@@ -682,6 +690,8 @@ class KleioServer:
             pars["recurse"] = recurse
         if spawn is not None:
             pars["spawn"] = spawn
+        if structure is not None:
+            pars["structure"] = structure
 
         return self.call("translations_translate", pars), token
 
