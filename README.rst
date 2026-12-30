@@ -1,6 +1,19 @@
 The Timelink python package
 ---------------------------
 
+**Timelink** is a system for micro-historical research: transcribe historical
+sources in Kleio notation, link records, reconstitute biographies and infer
+networks of relations. This package provides the Python API, the ``timelink``
+command line tool and the Timelink web application.
+
+Timelink ecosystem:
+
+* Documentation: https://time-link.github.io/timelink-docs/
+* Kleio translation server: https://github.com/time-link/timelink-kleio
+* VS Code extension: https://github.com/time-link/timelink-vscode
+* Project templates: https://github.com/time-link/timelink-project-template and
+  https://github.com/time-link/timelink-home-template
+
 The Timelink python package can be used to:
 
 * Create and access Timelink/MHK databases from python code.
